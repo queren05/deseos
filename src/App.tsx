@@ -230,6 +230,19 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", vis); };
   }, [cargar, hayPendientes]);
   useEffect(() => { localStorage.setItem("deseos.orden", orden); }, [orden]);
+  const [modo, setModo] = useState<"cuadricula" | "lista">(() => (localStorage.getItem("deseos.modo") as "lista") || "cuadricula");
+  useEffect(() => { localStorage.setItem("deseos.modo", modo); }, [modo]);
+  const algoAbierto = !!(abierto || editando || ajustesAb || precioDe);
+  useEffect(() => {
+    const pegar = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (algoAbierto || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable))) return;
+      const u = urlValida(e.clipboardData?.getData("text") ?? "");
+      if (u) { e.preventDefault(); setEditando({ dueno: vista === "todo" ? yo : vista, url: u }); }
+    };
+    addEventListener("paste", pegar);
+    return () => removeEventListener("paste", pegar);
+  }, [algoAbierto, vista, yo]);
 
   const limpio = (i: Item): Item => (i.dueno === yo ? { ...i, reservado_por: null } : i);
   const guardar = async (cambios: Partial<Item>, msg?: string) => {
@@ -240,6 +253,13 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     });
     if (msg) avisar(msg);
     return it;
+  };
+  const hacerPrincipal = async (main: Item, x: Item) => {
+    const { ganas, cuando, fecha, porque, categoria, estado: est, precio_objetivo, opciones } = main;
+    await guardar({ id: x.id, padre: null, ganas, cuando, fecha, porque, categoria, estado: est, precio_objetivo, opciones });
+    await guardar({ id: main.id, padre: x.id });
+    for (const o of alts[main.id] ?? []) if (o.id !== x.id) await guardar({ id: o.id, padre: x.id });
+    setAbierto(x.id); avisar("Ahora es la opción principal");
   };
   const borrarAlt = async (id: string) => {
     await api.borrar(codigo, id);
@@ -331,6 +351,14 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
             <option value="caro">Más caros</option>
             <option value="bajadas">Bajadas de precio</option>
           </select>
+          <div className="modo" role="group" aria-label="Vista">
+            <button className={modo === "cuadricula" ? "activo" : ""} onClick={() => setModo("cuadricula")} aria-label="Cuadrícula" title="Cuadrícula">
+              <svg viewBox="0 0 24 24" aria-hidden><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" /></svg>
+            </button>
+            <button className={modo === "lista" ? "activo" : ""} onClick={() => setModo("lista")} aria-label="Lista" title="Lista">
+              <svg viewBox="0 0 24 24" aria-hidden><rect x="4" y="5" width="16" height="4" rx="1.5" /><rect x="4" y="10.5" width="16" height="4" rx="1.5" /><rect x="4" y="16" width="16" height="4" rx="1.5" /></svg>
+            </button>
+          </div>
         </section>
 
         <div className="segmentos">
@@ -354,11 +382,12 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
         )}
 
         {items === null ? (
-          <div className="rejilla">{[0, 1, 2, 3].map((k) => <div key={k} className="tarjeta esqueleto" />)}</div>
+          <div className={"rejilla " + modo}>{[0, 1, 2, 3].map((k) => <div key={k} className="tarjeta esqueleto" />)}</div>
         ) : visibles.length === 0 ? (
-          <Vacio estado={estado} buscando={!!(busca || cat || cuando)} propia={vista === yo} nombre={vista !== "todo" ? aj[vista].nombre : ""} onAnadir={() => setEditando({ dueno: vista === "todo" ? yo : vista })} />
+          <Vacio estado={estado} buscando={!!(busca || cat || cuando)} propia={vista === yo} nombre={vista !== "todo" ? aj[vista].nombre : ""} onAnadir={() => setEditando({ dueno: vista === "todo" ? yo : vista })}
+            invitar={estado === "quiero" && !busca && !cat && !cuando && !us[otro(yo)] ? aj[otro(yo)].nombre : null} onInvitar={() => setAjustesAb(true)} />
         ) : (
-          <motion.div className="rejilla" layout>
+          <motion.div className={"rejilla " + modo} layout>
             <AnimatePresence initial={false}>
               {visibles.map((i) => (
                 <Tarjeta key={i.id} i={i} alts={alts[i.id] ?? []} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
@@ -375,8 +404,8 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
 
       <AnimatePresence>
         {sel && (
-          <Hoja key="ficha" onCerrar={() => setAbierto(null)}>
-            <Ficha i={sel} alts={alts[sel.id] ?? []} aj={aj} yo={yo} codigo={codigo} onPrecioDe={setPrecioDe} onBorrarAlt={borrarAlt}
+          <Hoja key="ficha" onCerrar={() => setAbierto(null)} ancha>
+            <Ficha i={sel} alts={alts[sel.id] ?? []} aj={aj} yo={yo} codigo={codigo} onPrecioDe={setPrecioDe} onBorrarAlt={borrarAlt} onHacerPrincipal={(x) => hacerPrincipal(sel, x)}
               onEditar={() => { setEditando(sel); }} onPrecio={() => setPrecioDe(sel.id)}
               onGuardar={guardar} onBorrar={() => borrar(sel.id)} avisar={avisar} recargar={cargar} />
           </Hoja>
@@ -420,7 +449,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   );
 }
 
-function Vacio({ estado, buscando, propia, nombre, onAnadir }: { estado: Estado; buscando: boolean; propia: boolean; nombre: string; onAnadir: () => void }) {
+function Vacio({ estado, buscando, propia, nombre, onAnadir, invitar, onInvitar }: { estado: Estado; buscando: boolean; propia: boolean; nombre: string; onAnadir: () => void; invitar: string | null; onInvitar: () => void }) {
   let t = "Todavía no hay deseos";
   if (buscando) t = "No hay nada con esos filtros";
   else if (estado === "conseguido") t = "Aún no habéis conseguido nada";
@@ -429,7 +458,12 @@ function Vacio({ estado, buscando, propia, nombre, onAnadir }: { estado: Estado;
   return (
     <motion.div className="vacio" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <h2>{t}</h2>
-      {estado === "quiero" && !buscando && <button className="btn" onClick={onAnadir}>Añadir el primero</button>}
+      {estado === "quiero" && !buscando && (
+        <div className="acciones centradas">
+          <button className="btn grande" onClick={onAnadir}>Añadir un deseo</button>
+          {invitar && <button className="btn grande suave" onClick={onInvitar}>Invitar a {invitar}</button>}
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -453,13 +487,13 @@ function Tarjeta({ i, alts, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, o
     <motion.div layout="position" className="tarjeta" role="button" tabIndex={0} onClick={onAbrir} onKeyDown={(e) => e.key === "Enter" && onAbrir()}
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
       <div className="tarjeta-foto">
-        {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen} alt={i.titulo} />}
+        {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen ?? alts.find((x) => x.imagen)?.imagen ?? null} alt={i.titulo} />}
         {mostrarDueno && <Avatar p={dueno} tam="sm" className="en-foto" />}
         {i.reservado_por === yo && i.dueno !== yo && <span className="cinta">Lo regalo yo</span>}
         {i.reservado_por && i.reservado_por !== yo && i.dueno !== yo && <span className="cinta otra">Reservado</span>}
         {s && <span className={"senal " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "●" : "↓"} {s.txt}</span>}
-        <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
       </div>
+      <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
       <div className="tarjeta-cuerpo">
         <div className="tarjeta-tienda">{alts.length ? `${alts.length + 1} opciones` : i.tienda || dominio(i.url) || i.categoria || ""}</div>
         <div className="tarjeta-titulo">{i.titulo || (i.pendiente ? "…" : "Sin nombre")}</div>
@@ -526,8 +560,8 @@ function textoPrecio(i: Item, alts: Item[]) {
   return `${euros(r.min, i.moneda, r.min % 1 !== 0)} – ${euros(r.max, i.moneda, r.max % 1 !== 0)}`;
 }
 
-function Alternativas({ i, alts, onGuardar, onPrecioDe, onBorrarAlt }: {
-  i: Item; alts: Item[]; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>;
+function Alternativas({ i, alts, onGuardar, onPrecioDe, onBorrarAlt, onHacerPrincipal }: {
+  i: Item; alts: Item[]; onHacerPrincipal: (x: Item) => Promise<void>; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>;
 }) {
   const [nuevo, setNuevo] = useState(false);
   const [texto, setTexto] = useState("");
@@ -547,13 +581,14 @@ function Alternativas({ i, alts, onGuardar, onPrecioDe, onBorrarAlt }: {
     <div className="alt" key={x.id}>
       <div className="alt-foto">{x.pendiente && !x.imagen ? <div className="foto-buscando"><div className="brillo" /></div> : <Foto src={x.imagen} alt={x.titulo} />}</div>
       <div className="alt-txt">
-        <div className="alt-tienda">{x.tienda || dominio(x.url) || (principal ? "Principal" : "")}</div>
+        <div className="alt-tienda">{x.tienda || dominio(x.url) || (principal ? "Principal" : "")}{r && r.max - r.min >= 0.01 && x.precio === r.min && <span className="alt-barato">Más barato</span>}</div>
         <div className="alt-titulo">{x.titulo || (x.pendiente ? "Buscando…" : "Sin nombre")}</div>
       </div>
       <div className="alt-der">
         <button className="alt-precio" onClick={() => onPrecioDe(x.id)} title="Cambiar precio">{x.precio != null ? euros(x.precio, x.moneda) : x.pendiente ? "…" : "Poner precio"}</button>
         <div className="alt-acciones">
           {x.url && <a className="enlace" href={x.url} target="_blank" rel="noopener noreferrer">Ver</a>}
+          {!principal && <button className="enlace" onClick={() => onHacerPrincipal(x)}>Principal</button>}
           {!principal && (borrando === x.id
             ? <button className="enlace peligro-txt" onClick={() => onBorrarAlt(x.id)}>Sí, borrar</button>
             : <button className="enlace peligro-txt" onClick={() => setBorrando(x.id)}>Borrar</button>)}
@@ -594,7 +629,7 @@ function Corazones({ n, peque, onCambiar }: { n: number; peque?: boolean; onCamb
 }
 
 /* ---------------- Hoja (panel) ---------------- */
-function Hoja({ children, onCerrar, encima }: { children: React.ReactNode; onCerrar: () => void; encima?: boolean }) {
+function Hoja({ children, onCerrar, encima, ancha }: { children: React.ReactNode; onCerrar: () => void; encima?: boolean; ancha?: boolean }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onCerrar();
     addEventListener("keydown", k);
@@ -603,7 +638,7 @@ function Hoja({ children, onCerrar, encima }: { children: React.ReactNode; onCer
   }, [onCerrar]);
   return (
     <motion.div className={"velo" + (encima ? " encima" : "")} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onCerrar}>
-      <motion.div className="hoja" onClick={(e) => e.stopPropagation()}
+      <motion.div className={"hoja" + (ancha ? " ancha" : "")} onClick={(e) => e.stopPropagation()}
         initial={{ y: "100%", opacity: 0.6 }} animate={{ y: 0, opacity: 1 }} exit={{ y: "100%", opacity: 0.6 }}
         transition={{ type: "spring", stiffness: 380, damping: 36 }}>
         <button className="hoja-cerrar" onClick={onCerrar} aria-label="Cerrar">×</button>
@@ -615,8 +650,8 @@ function Hoja({ children, onCerrar, encima }: { children: React.ReactNode; onCer
 }
 
 /* ---------------- Ficha ---------------- */
-function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorrarAlt, onGuardar, onBorrar, avisar, recargar }: {
-  i: Item; alts: Item[]; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void; onPrecio: () => void;
+function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorrarAlt, onHacerPrincipal, onGuardar, onBorrar, avisar, recargar }: {
+  i: Item; alts: Item[]; onHacerPrincipal: (x: Item) => Promise<void>; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void; avisar: (t: string) => void; recargar: () => void;
 }) {
   const dueno = aj[i.dueno];
@@ -631,7 +666,7 @@ function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorr
   return (
     <div className="ficha">
       <div className="ficha-foto">
-        {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen} alt={i.titulo} />}
+        {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen ?? alts.find((x) => x.imagen)?.imagen ?? null} alt={i.titulo} />}
       </div>
       <div className="ficha-cuerpo">
         <div className="ficha-dueno"><Avatar p={dueno} tam="xs" />{mio ? "Tu deseo" : `Deseo de ${dueno.nombre}`}{i.categoria && <span className="chip mini">{i.categoria}</span>}</div>
@@ -646,7 +681,7 @@ function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorr
           {i.url && <a className="btn" href={i.url} target="_blank" rel="noopener noreferrer">Ver en la tienda</a>}
         </div>
 
-        <Alternativas i={i} alts={alts} onGuardar={onGuardar} onPrecioDe={onPrecioDe} onBorrarAlt={onBorrarAlt} />
+        <Alternativas i={i} alts={alts} onHacerPrincipal={onHacerPrincipal} onGuardar={onGuardar} onPrecioDe={onPrecioDe} onBorrarAlt={onBorrarAlt} />
 
         {i.error && !i.pendiente && (
           <div className="aviso-suave">{i.error}{i.url && <button className="enlace" onClick={revisar} disabled={mirando}>Reintentar</button>}</div>

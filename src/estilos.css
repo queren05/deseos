@@ -317,3 +317,40 @@ h1, h2, h3 { font-weight: 650; letter-spacing: -.018em; margin: 0; }
 .alt-acciones { display: flex; gap: 10px; }
 .alt-acciones .enlace { font-size: 13px; padding: 0; }
 .rango { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--tinta-2); }
+
+/* vista cuadrícula / lista */
+.modo { display: flex; border: 1px solid var(--borde-fuerte); border-radius: 10px; overflow: hidden; flex: none; background: var(--tarjeta); }
+.modo button { width: 40px; display: grid; place-items: center; color: var(--tinta-3); }
+.modo button + button { border-left: 1px solid var(--borde-fuerte); }
+.modo button.activo { background: var(--fondo-2); color: var(--tinta); }
+.modo svg { width: 17px; height: 17px; fill: currentColor; }
+.rejilla.lista { grid-template-columns: 1fr; gap: 8px; }
+.rejilla.lista .tarjeta { flex-direction: row; align-items: stretch; }
+.rejilla.lista .tarjeta.esqueleto { height: 98px; }
+.rejilla.lista .tarjeta-foto { width: 96px; aspect-ratio: 1 / 1; flex: none; border-radius: var(--radio) 0 0 var(--radio); }
+.rejilla.lista .tarjeta-foto > img { padding: 8px; }
+.rejilla.lista .foto-vacia svg { width: 24px; height: 24px; }
+.rejilla.lista .foto-buscando span { display: none; }
+.rejilla.lista .tarjeta-cuerpo { border-top: 0; border-left: 1px solid var(--borde); padding: 10px 56px 10px 14px; justify-content: center; min-width: 0; }
+.rejilla.lista .tarjeta-titulo { min-height: 0; -webkit-line-clamp: 1; }
+.rejilla.lista .tarjeta-pie { margin-top: 4px; padding-top: 0; flex-direction: row; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.rejilla.lista .meta-fila { gap: 14px; }
+.rejilla.lista .menu { top: 50%; right: 12px; translate: 0 -50%; }
+.rejilla.lista .senal, .rejilla.lista .cinta { display: none; }
+.rejilla.lista .en-foto { top: 6px; left: 6px; }
+.rejilla.lista .mini { display: block; }
+@media (max-width: 640px) { .rejilla.lista .mini { display: none; } .rejilla.lista .tarjeta-foto { width: 84px; } .modo button { width: 36px; } }
+
+.acciones.centradas { justify-content: center; margin-top: 4px; }
+.alt-barato { margin-left: 8px; background: var(--verde-fondo); color: var(--verde); font-size: 10.5px; padding: 1px 6px; border-radius: 5px; letter-spacing: .02em; }
+
+/* ficha a dos columnas en pantallas grandes */
+@media (min-width: 980px) {
+  .hoja.ancha { width: min(1040px, 100%); }
+  .hoja.ancha .ficha { display: grid; grid-template-columns: 420px minmax(0, 1fr); align-items: start; }
+  .hoja.ancha .ficha-foto { position: sticky; top: 0; height: min(560px, 80dvh); margin-top: 0; border-radius: 16px 0 0 16px; border-right: 1px solid var(--borde); }
+  .hoja.ancha .ficha-cuerpo { border-top: 0; padding: 30px 30px 28px; }
+  .hoja.ancha .ficha-titulo { padding-right: 36px; }
+}
+
+.ficha-cuerpo { min-width: 0; }

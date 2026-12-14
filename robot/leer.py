@@ -89,14 +89,76 @@ def _oferta(o):
     return num(p), o.get("priceCurrency")
 
 
+CHROME = "/home/david/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+
+def _navegador(url, timeout=40):
+    """Abre la página con un navegador de verdad (para tiendas que bloquean lo simple)."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path=CHROME, headless=True, args=["--disable-blink-features=AutomationControlled"])
+        try:
+            ctx = b.new_context(user_agent=UA, locale="es-ES", viewport={"width": 1366, "height": 900},
+                                extra_http_headers={"Accept-Language": CAB["Accept-Language"]})
+            ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
+            pg = ctx.new_page()
+            pg.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
+            resp = pg.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            estado = resp.status if resp else 0
+            for _ in range(8):  # esperar a retos anti-robots y a que pinte el precio
+                pg.wait_for_timeout(1500)
+                h = pg.content()
+                if len(h) > 20000 and re.search(r"\d[.,]\d\d\s?€|€\s?\d|\"price\"", h):
+                    break
+            for _ in range(2):  # cookies
+                try:
+                    pg.get_by_role("button", name=re.compile("aceptar|accept|permitir", re.I)).first.click(timeout=800)
+                except Exception:
+                    break
+            return (200 if estado in (0, 403, 429) and len(pg.content()) > 20000 else estado), pg.url, pg.content().encode()
+        finally:
+            b.close()
+
+
 def leer(url, timeout=25):
-    r = requests.get(url, impersonate="chrome", headers=CAB, timeout=timeout, allow_redirects=True)
-    final = str(r.url)
+    try:
+        r = requests.get(url, impersonate="chrome", headers=CAB, timeout=timeout, allow_redirects=True)
+        out = analizar(r.status_code, str(r.url), r.content)
+    except Exception as e:
+        out = {"tienda": tienda_de(url), "error": "No se ha podido abrir la página"}
+    if out.get("precio") is None or not out.get("imagen"):
+        try:
+            out2 = analizar(*_navegador(url))
+            if out2.get("precio") is not None or (not out.get("titulo") and out2.get("titulo")):
+                out = {**out, **{k: v for k, v in out2.items() if v}}
+                if out2.get("precio") is not None:
+                    out.pop("error", None)
+        except Exception:
+            pass
+    return out
+
+
+def _precio_visible(doc):
+    for el in doc.xpath('//*[contains(translate(@class,"PRICE","price"),"price") or contains(translate(@class,"PRECIO","precio"),"precio") or contains(@data-testid,"price")]'):
+        if any(w in (el.get("class") or "").lower() for w in ("old", "before", "strike", "was", "tachado", "anterior", "original", "envio", "shipping")):
+            continue
+        t = " ".join(el.itertext()).strip()
+        if 2 < len(t) < 40 and "€" in t:
+            v = num(t)
+            if v:
+                return v
+    return None
+
+
+def analizar(status, final, content):
     out = {"tienda": tienda_de(final)}
-    if r.status_code >= 400:
-        out["error"] = f"La tienda no deja leer la página ({r.status_code})"
+    if status >= 400:
+        out["error"] = f"La tienda no deja leer la página ({status})"
         return out
-    doc = lh.fromstring(r.content)
+    class R: pass
+    r = R(); r.content = content
+    doc = lh.fromstring(content)
 
     def meta(*ks):
         for k in ks:
@@ -177,6 +239,9 @@ def leer(url, timeout=25):
                     v = round(v / 100, 2)
                 precio = v
                 break
+    if precio is None:
+        precio = _precio_visible(doc)
+        moneda = moneda or ("EUR" if precio else None)
     if imagen:
         imagen = urljoin(final, imagen.strip())
         if imagen.startswith("http://"):

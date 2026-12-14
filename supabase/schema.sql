@@ -196,7 +196,7 @@ begin
     tienda = coalesce(nullif(tienda,''), nullif(p_datos->>'tienda','')),
     moneda = coalesce(nullif(p_datos->>'moneda',''), moneda),
     precio = case when precio_manual then precio else coalesce(nullif(p_datos->>'precio','')::numeric, precio) end,
-    error = nullif(p_datos->>'error',''),
+    error = case when precio_manual then null else nullif(p_datos->>'error','') end,
     pendiente = false, revisado = now()
   where id = p_id;
   n := nullif(p_datos->>'precio','')::numeric;
