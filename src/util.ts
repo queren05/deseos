@@ -32,8 +32,10 @@ export const CATEGORIAS: { id: string; emoji: string }[] = [
 ];
 export const emojiCat = (c: string) => CATEGORIAS.find((x) => x.id === c)?.emoji ?? "✨";
 
-export const COLORES = ["#E8789A", "#8C86E6", "#4FB3A3", "#F0A05A", "#5A9BE8", "#C77DD1"];
-export const EMOJIS = ["🐰", "🐻", "🦊", "🐱", "🐶", "🐼", "🐸", "🐥", "🦄", "🐨", "🌷", "🌙", "⭐", "🍓", "🍑", "🧸"];
+export const COLORES = ["#33506E", "#6A4C6E", "#3D6B58", "#8A5B40", "#4F5A8F", "#5B5F66"];
+const VIEJOS = ["#E8789A", "#8C86E6", "#4FB3A3", "#F0A05A", "#5A9BE8", "#C77DD1"];
+export const colorDe = (c?: string) => { const k = VIEJOS.indexOf((c || "").toUpperCase()); return k >= 0 ? COLORES[k] : c || COLORES[5]; };
+export const inicial = (n?: string) => ((n || "").trim()[0] || "?").toUpperCase();
 
 const fmtCache: Record<string, Intl.NumberFormat> = {};
 export function euros(n: number | null | undefined, moneda?: string | null, dec = true) {

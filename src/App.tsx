@@ -1,123 +1,192 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { api, nuevoCodigo, type Ajustes, type Item, type Quien, type Estado } from "./api";
-import { CATEGORIAS, COLORES, CUANDO, EMOJIS, GANAS, ORDEN_CUANDO, cuandoDe, dominio, emojiCat, euros, hace, resumen, senal, urlValida } from "./util";
+import { api, type Ajustes, type Item, type Persona, type Quien, type Estado, type Sesion, type Usuarios } from "./api";
+import { CATEGORIAS, COLORES, CUANDO, GANAS, ORDEN_CUANDO, colorDe, cuandoDe, dominio, euros, hace, inicial, resumen, senal, urlValida } from "./util";
 import { Grafica, Mini } from "./Grafica";
 
 const LS_C = "deseos.codigo", LS_YO = "deseos.yo";
 const otro = (q: Quien): Quien => (q === "a" ? "b" : "a");
+const msg = (e: unknown) => String((e as Error)?.message || e).replace(/^Error:\s*/, "");
 
 function leerHash() {
   const m = location.hash.match(/c=([A-Za-z0-9_-]{16,})/);
-  if (m) {
-    localStorage.setItem(LS_C, m[1]);
-    history.replaceState(null, "", location.pathname + location.search);
-  }
-  return localStorage.getItem(LS_C);
+  const i = location.hash.match(/inv=([a-f0-9]{48})/);
+  if (m) localStorage.setItem(LS_C, m[1]);
+  if (m || i) history.replaceState(null, "", location.pathname + location.search);
+  return i ? i[1] : null;
 }
+const invInicial = leerHash();
 
 export default function App() {
-  const [codigo, setCodigo] = useState<string | null>(() => leerHash());
+  const [inv, setInv] = useState<string | null>(invInicial);
+  const [codigo, setCodigo] = useState<string | null>(() => localStorage.getItem(LS_C));
   const [yo, setYo] = useState<Quien | null>(() => localStorage.getItem(LS_YO) as Quien | null);
   const [aj, setAj] = useState<Ajustes | null>(null);
-  const [fallo, setFallo] = useState<string | null>(null);
+  const [us, setUs] = useState<Usuarios | null>(null);
+  const [fallo, setFallo] = useState(false);
+  const [vuelta, setVuelta] = useState(0);
+
+  const olvidar = () => { localStorage.removeItem(LS_C); localStorage.removeItem(LS_YO); setCodigo(null); setYo(null); setAj(null); setUs(null); };
+  const entrar = (s: Sesion) => {
+    localStorage.setItem(LS_C, s.token); localStorage.setItem(LS_YO, s.quien);
+    setInv(null); setAj(null); setUs(null); setYo(s.quien); setCodigo(s.token);
+  };
+  const salir = () => { if (codigo) api.salir(codigo).catch(() => {}); olvidar(); };
 
   useEffect(() => {
     if (!codigo) return;
-    api.ajustes(codigo).then(setAj).catch((e) => setFallo(String(e.message || e)));
-  }, [codigo]);
+    let vivo = true;
+    setFallo(false);
+    Promise.all([api.ajustes(codigo), api.usuarios(codigo)])
+      .then(([a, u]) => { if (vivo) { setAj(a); setUs(u); } })
+      .catch((e) => { if (!vivo) return; if (/no existe/.test(msg(e))) olvidar(); else setFallo(true); });
+    return () => { vivo = false; };
+  }, [codigo, vuelta]);
 
-  if (!codigo) return <Bienvenida onListo={(c, q) => { localStorage.setItem(LS_C, c); localStorage.setItem(LS_YO, q); setYo(q); setCodigo(c); }} />;
+  if (inv) return <Invitado inv={inv} onListo={entrar} onCancelar={() => setInv(null)} />;
+  if (!codigo) return <Entrada onListo={entrar} />;
   if (fallo)
     return (
-      <div className="centro">
-        <div className="vacio">
-          <div className="vacio-emoji">🔒</div>
-          <h2>Este enlace no abre ninguna lista</h2>
-          <button className="btn" onClick={() => { localStorage.removeItem(LS_C); localStorage.removeItem(LS_YO); setFallo(null); setCodigo(null); }}>Empezar de nuevo</button>
-        </div>
-      </div>
+      <div className="centro"><div className="vacio"><h2>No se ha podido conectar</h2><button className="btn" onClick={() => setVuelta((v) => v + 1)}>Reintentar</button></div></div>
     );
-  if (!aj) return <div className="centro"><div className="cargando" /></div>;
+  if (!aj || !us) return <div className="centro"><div className="cargando" /></div>;
   if (!yo) return <QuienEres aj={aj} onElegir={(q) => { localStorage.setItem(LS_YO, q); setYo(q); }} />;
-  return <Principal codigo={codigo} yo={yo} aj={aj} setAj={setAj} cambiarYo={() => { localStorage.removeItem(LS_YO); setYo(null); }} />;
+  if (!us[yo]) return <CrearUsuario aj={aj} yo={yo} codigo={codigo} onListo={entrar} onVolver={() => { localStorage.removeItem(LS_YO); setYo(null); }} />;
+  return <Principal codigo={codigo} yo={yo} aj={aj} setAj={setAj} us={us} setUs={setUs} salir={salir} />;
 }
 
-/* ---------------- Bienvenida ---------------- */
-function Bienvenida({ onListo }: { onListo: (c: string, q: Quien) => void }) {
-  const [a, setA] = useState({ nombre: "", emoji: "🐰", color: COLORES[0] });
-  const [b, setB] = useState({ nombre: "", emoji: "🐻", color: COLORES[1] });
-  const [enviando, setEnviando] = useState(false);
-  const [err, setErr] = useState("");
-  const listo = a.nombre.trim() && b.nombre.trim();
-  const crear = async () => {
-    setEnviando(true); setErr("");
-    const c = nuevoCodigo();
-    try {
-      await api.crear(c, { a: { ...a, nombre: a.nombre.trim() }, b: { ...b, nombre: b.nombre.trim() } });
-      onListo(c, "a");
-    } catch (e) { setErr(String((e as Error).message)); setEnviando(false); }
-  };
+/* ---------------- Acceso ---------------- */
+function Avatar({ p, tam = "sm", className = "" }: { p: Persona; tam?: "xs" | "sm" | "md" | "xl"; className?: string }) {
+  return <span className={`avatar ${tam} ${className}`} style={{ background: colorDe(p.color) }} title={p.nombre}>{inicial(p.nombre)}</span>;
+}
+
+function Caja({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bienvenida">
-      <motion.div className="bienvenida-caja" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-        <Logo grande />
-        <h1>Nuestra lista de deseos</h1>
-        <div className="pareja-form">
-          <PersonaForm p={a} set={setA} ph="Tu nombre" />
-          <div className="corazon-medio">♥</div>
-          <PersonaForm p={b} set={setB} ph="Su nombre" />
-        </div>
-        {err && <div className="aviso-error">{err}</div>}
-        <button className="btn grande" disabled={!listo || enviando} onClick={crear}>{enviando ? "Creando…" : "Crear nuestra lista"}</button>
+    <div className="acceso">
+      <motion.div className="acceso-caja" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }}>
+        <Logo />
+        {children}
       </motion.div>
     </div>
   );
 }
 
-function PersonaForm({ p, set, ph }: { p: { nombre: string; emoji: string; color: string }; set: (x: { nombre: string; emoji: string; color: string }) => void; ph: string }) {
-  const [abierto, setAbierto] = useState(false);
+function Entrada({ onListo }: { onListo: (s: Sesion) => void }) {
+  const [modo, setModo] = useState<"entrar" | "alta">("entrar");
+  const [u, setU] = useState(""), [c, setC] = useState(""), [c2, setC2] = useState("");
+  const [n1, setN1] = useState(""), [n2, setN2] = useState("");
+  const [err, setErr] = useState(""), [env, setEnv] = useState(false);
+  const alta = modo === "alta";
+  const listo = u.trim() && c && (!alta || (n1.trim() && n2.trim() && c2));
+  const enviar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (alta && c !== c2) { setErr("Las contraseñas no coinciden"); return; }
+    setEnv(true); setErr("");
+    try {
+      onListo(alta
+        ? await api.alta(u, c, { a: { nombre: n1.trim(), color: COLORES[0] }, b: { nombre: n2.trim(), color: COLORES[1] } })
+        : await api.entrar(u, c));
+    } catch (x) { setErr(msg(x)); setEnv(false); }
+  };
+  const cambiar = (m: "entrar" | "alta") => { setModo(m); setErr(""); };
   return (
-    <div className="persona-form">
-      <button className="avatar xl" style={{ background: p.color }} onClick={() => setAbierto(!abierto)} aria-label="Cambiar avatar">{p.emoji}</button>
-      <input className="campo centrado" value={p.nombre} placeholder={ph} maxLength={24} onChange={(e) => set({ ...p, nombre: e.target.value })} />
-      <AnimatePresence>
-        {abierto && (
-          <motion.div className="selector-avatar" initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}>
-            <div className="fila-emojis">{EMOJIS.map((e) => <button key={e} className={"emoji-op" + (e === p.emoji ? " sel" : "")} onClick={() => set({ ...p, emoji: e })}>{e}</button>)}</div>
-            <div className="fila-colores">{COLORES.map((c) => <button key={c} className={"color-op" + (c === p.color ? " sel" : "")} style={{ background: c }} onClick={() => set({ ...p, color: c })} aria-label={c} />)}</div>
-          </motion.div>
+    <Caja>
+      <h1>{alta ? "Crear cuenta" : "Iniciar sesión"}</h1>
+      <form className="form" onSubmit={enviar}>
+        {alta && (
+          <div className="dos-col">
+            <div><label className="et">Tu nombre</label><input className="campo" value={n1} maxLength={24} onChange={(e) => setN1(e.target.value)} /></div>
+            <div><label className="et">Nombre de tu pareja</label><input className="campo" value={n2} maxLength={24} onChange={(e) => setN2(e.target.value)} /></div>
+          </div>
         )}
-      </AnimatePresence>
-    </div>
+        <label className="et">Usuario</label>
+        <input className="campo" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={u} onChange={(e) => setU(e.target.value)} />
+        <label className="et">Contraseña</label>
+        <input className="campo" type="password" name="password" autoComplete={alta ? "new-password" : "current-password"} value={c} onChange={(e) => setC(e.target.value)} />
+        {alta && <><label className="et">Repite la contraseña</label><input className="campo" type="password" autoComplete="new-password" value={c2} onChange={(e) => setC2(e.target.value)} /></>}
+        {err && <div className="aviso-error">{err}</div>}
+        <button className="btn grande ancho" disabled={!listo || env}>{env ? "Un momento…" : alta ? "Crear cuenta" : "Entrar"}</button>
+      </form>
+      <div className="cambio-modo">
+        {alta ? <>¿Ya tienes cuenta? <button className="enlace" onClick={() => cambiar("entrar")}>Iniciar sesión</button></>
+          : <>¿No tenéis cuenta? <button className="enlace" onClick={() => cambiar("alta")}>Crear cuenta</button></>}
+      </div>
+    </Caja>
+  );
+}
+
+function FormUsuario({ boton, onEnviar }: { boton: string; onEnviar: (u: string, c: string) => Promise<void> }) {
+  const [u, setU] = useState(""), [c, setC] = useState(""), [c2, setC2] = useState("");
+  const [err, setErr] = useState(""), [env, setEnv] = useState(false);
+  const enviar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (c !== c2) { setErr("Las contraseñas no coinciden"); return; }
+    setEnv(true); setErr("");
+    try { await onEnviar(u, c); } catch (x) { setErr(msg(x)); setEnv(false); }
+  };
+  return (
+    <form className="form" onSubmit={enviar}>
+      <label className="et">Usuario</label>
+      <input className="campo" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={u} onChange={(e) => setU(e.target.value)} />
+      <label className="et">Contraseña</label>
+      <input className="campo" type="password" autoComplete="new-password" value={c} onChange={(e) => setC(e.target.value)} />
+      <label className="et">Repite la contraseña</label>
+      <input className="campo" type="password" autoComplete="new-password" value={c2} onChange={(e) => setC2(e.target.value)} />
+      {err && <div className="aviso-error">{err}</div>}
+      <button className="btn grande ancho" disabled={!u.trim() || !c || !c2 || env}>{env ? "Un momento…" : boton}</button>
+    </form>
+  );
+}
+
+function Invitado({ inv, onListo, onCancelar }: { inv: string; onListo: (s: Sesion) => void; onCancelar: () => void }) {
+  const [d, setD] = useState<{ quien: Quien; ajustes: Ajustes } | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.invitado(inv).then(setD).catch((e) => setErr(msg(e))); }, [inv]);
+  if (err) return <Caja><h1>Invitación</h1><div className="aviso-error">{err}</div><button className="btn grande ancho" onClick={onCancelar}>Iniciar sesión</button></Caja>;
+  if (!d) return <div className="centro"><div className="cargando" /></div>;
+  const yo = d.ajustes[d.quien], el = d.ajustes[otro(d.quien)];
+  return (
+    <Caja>
+      <h1>Hola, {yo.nombre}</h1>
+      <p className="sub">Lista de deseos de {el.nombre} y {yo.nombre}</p>
+      <FormUsuario boton="Crear mi usuario" onEnviar={async (u, c) => onListo(await api.registroInv(inv, u, c))} />
+    </Caja>
+  );
+}
+
+function CrearUsuario({ aj, yo, codigo, onListo, onVolver }: { aj: Ajustes; yo: Quien; codigo: string; onListo: (s: Sesion) => void; onVolver: () => void }) {
+  return (
+    <Caja>
+      <h1>Crea tu usuario</h1>
+      <p className="sub">{aj[yo].nombre}</p>
+      <FormUsuario boton="Guardar y entrar" onEnviar={async (u, c) => onListo(await api.registro(codigo, yo, u, c))} />
+      <div className="cambio-modo"><button className="enlace" onClick={onVolver}>No soy {aj[yo].nombre}</button></div>
+    </Caja>
   );
 }
 
 function QuienEres({ aj, onElegir }: { aj: Ajustes; onElegir: (q: Quien) => void }) {
   return (
-    <div className="bienvenida">
-      <motion.div className="bienvenida-caja" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-        <Logo grande />
-        <h1>¿Quién eres?</h1>
-        <div className="quien">
-          {(["a", "b"] as Quien[]).map((q) => (
-            <button key={q} className="quien-op" onClick={() => onElegir(q)}>
-              <span className="avatar xl" style={{ background: aj[q].color }}>{aj[q].emoji}</span>
-              <b>{aj[q].nombre}</b>
-            </button>
-          ))}
-        </div>
-      </motion.div>
-    </div>
+    <Caja>
+      <h1>¿Quién eres?</h1>
+      <div className="quien">
+        {(["a", "b"] as Quien[]).map((q) => (
+          <button key={q} className="quien-op" onClick={() => onElegir(q)}>
+            <Avatar p={aj[q]} tam="md" />
+            <b>{aj[q].nombre}</b>
+          </button>
+        ))}
+      </div>
+    </Caja>
   );
 }
 
-function Logo({ grande }: { grande?: boolean }) {
+function Logo() {
   return (
-    <div className={"logo" + (grande ? " grande" : "")}>
+    <div className="logo">
       <svg viewBox="0 0 32 32" aria-hidden>
-        <path d="M16 27s-10-6.2-10-13.2C6 10 8.6 7.5 11.6 7.5c2 0 3.5 1 4.4 2.6.9-1.6 2.4-2.6 4.4-2.6 3 0 5.6 2.5 5.6 6.3C26 20.8 16 27 16 27z" fill="var(--rosa)" />
-        <path d="M24.5 4.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="var(--oro)" />
+        <rect width="32" height="32" rx="8" fill="var(--tinta)" />
+        <path d="M11 8.5h10a1 1 0 0 1 1 1v14.2l-6-3.9-6 3.9V9.5a1 1 0 0 1 1-1z" fill="var(--tarjeta)" />
       </svg>
       <span>Deseos</span>
     </div>
@@ -128,7 +197,7 @@ function Logo({ grande }: { grande?: boolean }) {
 type Vista = Quien | "todo";
 type Orden = "ganas" | "reciente" | "barato" | "caro" | "cuando" | "bajadas";
 
-function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Quien; aj: Ajustes; setAj: (a: Ajustes) => void; cambiarYo: () => void }) {
+function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string; yo: Quien; aj: Ajustes; setAj: (a: Ajustes) => void; us: Usuarios; setUs: (u: Usuarios) => void; salir: () => void }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [vista, setVista] = useState<Vista>(yo);
   const [estado, setEstado] = useState<Estado>("quiero");
@@ -139,6 +208,7 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
   const [abierto, setAbierto] = useState<string | null>(null);
   const [editando, setEditando] = useState<Partial<Item> | null>(null);
   const [ajustesAb, setAjustesAb] = useState(false);
+  const [precioDe, setPrecioDe] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const t0 = useRef<number>();
 
@@ -204,10 +274,9 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
   const catsUsadas = CATEGORIAS.filter((c) => deVista.some((i) => i.categoria === c.id && i.estado === estado));
   const cuandosUsados = CUANDO.filter((c) => deVista.some((i) => i.cuando === c.id && i.estado === estado));
   const sel = items?.find((i) => i.id === abierto) ?? null;
-  const colorVista = vista === "todo" ? "var(--rosa)" : aj[vista].color;
 
   return (
-    <div className="app" style={{ ["--acento" as string]: colorVista }}>
+    <div className="app">
       <header className="cabecera">
         <div className="cabecera-fila">
           <Logo />
@@ -216,13 +285,12 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
               <button key={v} role="tab" aria-selected={vista === v} className={"pestana" + (vista === v ? " activa" : "")} onClick={() => setVista(v)}>
                 {vista === v && <motion.span layoutId="pestana-fondo" className="pestana-fondo" transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
                 <span className="pestana-txt">
-                  {v === "todo" ? <><span className="dos-avatares"><span className="avatar xs" style={{ background: aj.a.color }}>{aj.a.emoji}</span><span className="avatar xs" style={{ background: aj.b.color }}>{aj.b.emoji}</span></span>Juntos</>
-                    : <><span className="avatar xs" style={{ background: aj[v].color }}>{aj[v].emoji}</span>{v === yo ? "Mis deseos" : aj[v].nombre}</>}
+                  {v === "todo" ? "Juntos" : v === yo ? "Mis deseos" : aj[v].nombre}
                 </span>
               </button>
             ))}
           </div>
-          <button className="avatar md boton-yo" style={{ background: aj[yo].color }} onClick={() => setAjustesAb(true)} aria-label="Ajustes">{aj[yo].emoji}</button>
+          <button className="boton-yo" onClick={() => setAjustesAb(true)} aria-label="Ajustes"><Avatar p={aj[yo]} tam="md" /></button>
         </div>
       </header>
 
@@ -264,11 +332,11 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
         {(catsUsadas.length > 1 || cuandosUsados.length > 1 || cat || cuando) && (
           <div className="chips-scroll">
             {cuandosUsados.length > 1 && cuandosUsados.map((c) => (
-              <button key={c.id} className={"chip" + (cuando === c.id ? " activo" : "")} onClick={() => setCuando(cuando === c.id ? null : c.id)}>{c.emoji} {c.txt}</button>
+              <button key={c.id} className={"chip" + (cuando === c.id ? " activo" : "")} onClick={() => setCuando(cuando === c.id ? null : c.id)}>{c.txt}</button>
             ))}
             {cuandosUsados.length > 1 && catsUsadas.length > 1 && <span className="separador" />}
             {catsUsadas.length > 1 && catsUsadas.map((c) => (
-              <button key={c.id} className={"chip" + (cat === c.id ? " activo" : "")} onClick={() => setCat(cat === c.id ? null : c.id)}>{c.emoji} {c.id}</button>
+              <button key={c.id} className={"chip" + (cat === c.id ? " activo" : "")} onClick={() => setCat(cat === c.id ? null : c.id)}>{c.id}</button>
             ))}
           </div>
         )}
@@ -281,7 +349,8 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
           <motion.div className="rejilla" layout>
             <AnimatePresence initial={false}>
               {visibles.map((i) => (
-                <Tarjeta key={i.id} i={i} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)} />
+                <Tarjeta key={i.id} i={i} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
+                  onEditar={() => setEditando(i)} onPrecio={() => setPrecioDe(i.id)} onGuardar={guardar} onBorrar={() => borrar(i.id)} />
               ))}
             </AnimatePresence>
           </motion.div>
@@ -289,14 +358,14 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
       </main>
 
       <motion.button className="fab" whileTap={{ scale: 0.94 }} onClick={() => setEditando({ dueno: vista === "todo" ? yo : vista })}>
-        <span className="fab-mas">+</span> Añadir deseo
+        <span className="fab-mas">+</span> Añadir
       </motion.button>
 
       <AnimatePresence>
         {sel && (
           <Hoja key="ficha" onCerrar={() => setAbierto(null)}>
             <Ficha i={sel} aj={aj} yo={yo} codigo={codigo}
-              onEditar={() => { setEditando(sel); }}
+              onEditar={() => { setEditando(sel); }} onPrecio={() => setPrecioDe(sel.id)}
               onGuardar={guardar} onBorrar={() => borrar(sel.id)} avisar={avisar} recargar={cargar} />
           </Hoja>
         )}
@@ -318,9 +387,17 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
       <AnimatePresence>
         {ajustesAb && (
           <Hoja key="ajustes" onCerrar={() => setAjustesAb(false)}>
-            <AjustesVista aj={aj} yo={yo} codigo={codigo} avisar={avisar}
+            <AjustesVista aj={aj} yo={yo} us={us} codigo={codigo} avisar={avisar}
               onGuardar={async (n) => { setAj(await api.ajustes(codigo, n)); avisar("Guardado"); }}
-              cambiarYo={cambiarYo} />
+              recargarUs={async () => setUs(await api.usuarios(codigo))} salir={salir} />
+          </Hoja>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {precioDe && items?.find((x) => x.id === precioDe) && (
+          <Hoja key="precio" onCerrar={() => setPrecioDe(null)} encima>
+            <PrecioVista i={items.find((x) => x.id === precioDe)!} onCerrar={() => setPrecioDe(null)}
+              onGuardar={async (c, m) => { await guardar(c, m); setPrecioDe(null); }} />
           </Hoja>
         )}
       </AnimatePresence>
@@ -332,14 +409,13 @@ function Principal({ codigo, yo, aj, setAj, cambiarYo }: { codigo: string; yo: Q
 }
 
 function Vacio({ estado, buscando, propia, nombre, onAnadir }: { estado: Estado; buscando: boolean; propia: boolean; nombre: string; onAnadir: () => void }) {
-  let t = "Nada por aquí todavía", e = "🎁";
-  if (buscando) { t = "No hay nada con esos filtros"; e = "🔍"; }
-  else if (estado === "conseguido") { t = "Aún no habéis conseguido nada"; e = "🌱"; }
-  else if (estado === "descartado") { t = "Nada descartado"; e = "🧺"; }
+  let t = "Todavía no hay deseos";
+  if (buscando) t = "No hay nada con esos filtros";
+  else if (estado === "conseguido") t = "Aún no habéis conseguido nada";
+  else if (estado === "descartado") t = "Nada descartado";
   else if (!propia && nombre) t = `${nombre} aún no ha añadido deseos`;
   return (
     <motion.div className="vacio" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-      <div className="vacio-emoji">{e}</div>
       <h2>{t}</h2>
       {estado === "quiero" && !buscando && <button className="btn" onClick={onAnadir}>Añadir el primero</button>}
     </motion.div>
@@ -350,55 +426,91 @@ function Vacio({ estado, buscando, propia, nombre, onAnadir }: { estado: Estado;
 function Foto({ src, alt, className }: { src: string | null; alt: string; className?: string }) {
   const [mal, setMal] = useState(false);
   useEffect(() => setMal(false), [src]);
-  if (!src || mal) return <div className={"foto-vacia " + (className ?? "")}><span>🎁</span></div>;
+  if (!src || mal) return <div className={"foto-vacia " + (className ?? "")}><svg viewBox="0 0 24 24" aria-hidden><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M20.5 16l-5-5-8 8.5" /></svg></div>;
   return <img className={className} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setMal(true)} />;
 }
 
-function Tarjeta({ i, aj, yo, mostrarDueno, onAbrir }: { i: Item; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void }) {
+function Tarjeta({ i, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
+  i: Item; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
+  onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void;
+}) {
   const s = senal(i);
   const c = cuandoDe(i.cuando);
   const dueno = aj[i.dueno];
   return (
-    <motion.button layout="position" className="tarjeta" onClick={onAbrir}
-      initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }}
-      whileHover={{ y: -3 }} transition={{ duration: 0.18 }}>
+    <motion.div layout="position" className="tarjeta" role="button" tabIndex={0} onClick={onAbrir} onKeyDown={(e) => e.key === "Enter" && onAbrir()}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
       <div className="tarjeta-foto">
         {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen} alt={i.titulo} />}
-        {mostrarDueno && <span className="avatar sm en-foto" style={{ background: dueno.color }} title={dueno.nombre}>{dueno.emoji}</span>}
-        {i.reservado_por === yo && i.dueno !== yo && <span className="cinta">🎀 Lo regalo yo</span>}
+        {mostrarDueno && <Avatar p={dueno} tam="sm" className="en-foto" />}
+        {i.reservado_por === yo && i.dueno !== yo && <span className="cinta">Lo regalo yo</span>}
         {i.reservado_por && i.reservado_por !== yo && i.dueno !== yo && <span className="cinta otra">Reservado</span>}
-        {s && <span className={"senal " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "★" : "↓"} {s.txt}</span>}
+        {s && <span className={"senal " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "●" : "↓"} {s.txt}</span>}
+        <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
       </div>
       <div className="tarjeta-cuerpo">
-        <div className="tarjeta-tienda">{i.tienda || dominio(i.url) || (i.categoria ? `${emojiCat(i.categoria)} ${i.categoria}` : "")}</div>
+        <div className="tarjeta-tienda">{i.tienda || dominio(i.url) || i.categoria || ""}</div>
         <div className="tarjeta-titulo">{i.titulo || (i.pendiente ? "…" : "Sin nombre")}</div>
         <div className="tarjeta-pie">
           <div className="precio-fila">
             <span className="precio">{i.precio != null ? euros(i.precio, i.moneda) : i.pendiente ? "…" : ""}</span>
-            <Mini puntos={i.historial} color={dueno.color} />
+            <Mini puntos={i.historial} color={colorDe(dueno.color)} />
           </div>
           <div className="meta-fila">
-            <Corazones n={i.ganas} color={dueno.color} peque />
-            <span className="cuando-mini">{c.emoji} {i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : c.txt}</span>
+            <Corazones n={i.ganas} peque />
+            <span className="cuando-mini">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : c.txt}</span>
           </div>
         </div>
       </div>
-    </motion.button>
+    </motion.div>
   );
 }
 
-function Corazones({ n, color, peque, onCambiar }: { n: number; color: string; peque?: boolean; onCambiar?: (n: number) => void }) {
+function Menu({ i, onEditar, onPrecio, onGuardar, onBorrar }: { i: Item; onEditar: () => void; onPrecio: () => void; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void }) {
+  const [ab, setAb] = useState(false);
+  const [conf, setConf] = useState(false);
+  const caja = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!ab) { setConf(false); return; }
+    const fuera = (e: PointerEvent) => { if (!caja.current?.contains(e.target as Node)) setAb(false); };
+    addEventListener("pointerdown", fuera);
+    return () => removeEventListener("pointerdown", fuera);
+  }, [ab]);
+  const hacer = (f: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); setAb(false); f(); };
+  return (
+    <div className="menu" ref={caja} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <button className="menu-boton" aria-label="Opciones" aria-expanded={ab} onClick={() => setAb(!ab)}>
+        <svg viewBox="0 0 24 24" aria-hidden><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+      </button>
+      <AnimatePresence>
+        {ab && (
+          <motion.div className="menu-lista" role="menu" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.12 }}>
+            <button role="menuitem" onClick={hacer(onEditar)}>Editar</button>
+            <button role="menuitem" onClick={hacer(onPrecio)}>Cambiar precio</button>
+            {i.estado === "quiero" ? <>
+              <button role="menuitem" onClick={hacer(() => onGuardar({ id: i.id, estado: "conseguido" }, "Marcado como conseguido"))}>Marcar como conseguido</button>
+              <button role="menuitem" onClick={hacer(() => onGuardar({ id: i.id, estado: "descartado" }, "Descartado"))}>Descartar</button>
+            </> : <button role="menuitem" onClick={hacer(() => onGuardar({ id: i.id, estado: "quiero" }, "De vuelta a la lista"))}>Volver a la lista</button>}
+            {i.url && <a role="menuitem" href={i.url} target="_blank" rel="noopener noreferrer" onClick={() => setAb(false)}>Abrir en la tienda</a>}
+            <div className="menu-sep" />
+            {conf
+              ? <button role="menuitem" className="peligro-txt fuerte" onClick={hacer(onBorrar)}>Sí, borrar</button>
+              : <button role="menuitem" className="peligro-txt" onClick={(e) => { e.stopPropagation(); setConf(true); }}>Borrar</button>}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function Corazones({ n, peque, onCambiar }: { n: number; peque?: boolean; onCambiar?: (n: number) => void }) {
   const [hover, setHover] = useState<number | null>(null);
   const v = hover ?? n;
   return (
-    <span className={"corazones" + (peque ? " peque" : "") + (onCambiar ? " editable" : "")} onMouseLeave={() => setHover(null)} aria-label={`${n} de 5: ${GANAS[n]}`}>
+    <span className={"ganas" + (peque ? " peque" : "") + (onCambiar ? " editable" : "")} onMouseLeave={() => setHover(null)} aria-label={`${n} de 5: ${GANAS[n]}`} title={GANAS[n]}>
       {[1, 2, 3, 4, 5].map((k) => (
-        <motion.svg key={k} viewBox="0 0 24 24" whileTap={onCambiar ? { scale: 1.35 } : undefined}
-          onMouseEnter={() => onCambiar && setHover(k)} onClick={(e) => { if (onCambiar) { e.stopPropagation(); onCambiar(k); } }}
-          role={onCambiar ? "button" : undefined}>
-          <path d="M12 21s-7.5-4.6-7.5-10.4C4.5 7.7 6.5 5.8 8.8 5.8c1.5 0 2.6.7 3.2 1.9.6-1.2 1.7-1.9 3.2-1.9 2.3 0 4.3 1.9 4.3 4.8C19.5 16.4 12 21 12 21z"
-            fill={k <= v ? color : "none"} stroke={k <= v ? color : "var(--borde-fuerte)"} strokeWidth={1.8} />
-        </motion.svg>
+        <span key={k} className={"punto" + (k <= v ? " lleno" : "")} role={onCambiar ? "button" : undefined}
+          onMouseEnter={() => onCambiar && setHover(k)} onClick={(e) => { if (onCambiar) { e.stopPropagation(); onCambiar(k); } }} />
       ))}
     </span>
   );
@@ -426,8 +538,8 @@ function Hoja({ children, onCerrar, encima }: { children: React.ReactNode; onCer
 }
 
 /* ---------------- Ficha ---------------- */
-function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recargar }: {
-  i: Item; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void;
+function Ficha({ i, aj, yo, codigo, onEditar, onPrecio, onGuardar, onBorrar, avisar, recargar }: {
+  i: Item; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void; avisar: (t: string) => void; recargar: () => void;
 }) {
   const dueno = aj[i.dueno];
@@ -440,21 +552,21 @@ function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recar
   const revisar = async () => { setMirando(true); await api.revisar(codigo, i.id); avisar("Mirando el precio…"); setTimeout(() => { recargar(); setMirando(false); }, 6000); };
 
   return (
-    <div className="ficha" style={{ ["--acento" as string]: dueno.color }}>
+    <div className="ficha">
       <div className="ficha-foto">
         {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen} alt={i.titulo} />}
       </div>
       <div className="ficha-cuerpo">
-        <div className="ficha-dueno"><span className="avatar sm" style={{ background: dueno.color }}>{dueno.emoji}</span>{mio ? "Tu deseo" : `Deseo de ${dueno.nombre}`}{i.categoria && <span className="chip mini">{emojiCat(i.categoria)} {i.categoria}</span>}</div>
+        <div className="ficha-dueno"><Avatar p={dueno} tam="xs" />{mio ? "Tu deseo" : `Deseo de ${dueno.nombre}`}{i.categoria && <span className="chip mini">{i.categoria}</span>}</div>
         <h2 className="ficha-titulo">{i.titulo || "Sin nombre"}</h2>
 
         <div className="ficha-precio">
           <div>
             <div className="precio grande">{i.precio != null ? euros(i.precio, i.moneda) : i.pendiente ? "Buscando…" : "Sin precio"}</div>
-            {i.tienda && <div className="ficha-tienda">en {i.tienda}</div>}
+            <div className="ficha-tienda">{i.tienda ? `en ${i.tienda}` : ""}{i.precio_manual ? `${i.tienda ? " · " : ""}precio puesto a mano` : ""} <button className="enlace" onClick={onPrecio}>Cambiar</button></div>
           </div>
-          {s && <span className={"senal suelta " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "★" : "↓"} {s.txt}</span>}
-          {i.url && <a className="btn" href={i.url} target="_blank" rel="noopener noreferrer">Ver en la tienda ↗</a>}
+          {s && <span className={"senal suelta " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "●" : "↓"} {s.txt}</span>}
+          {i.url && <a className="btn" href={i.url} target="_blank" rel="noopener noreferrer">Ver en la tienda</a>}
         </div>
 
         {i.error && !i.pendiente && (
@@ -469,7 +581,7 @@ function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recar
             </div>
             {r.puntos >= 2 ? (
               <>
-                <Grafica puntos={i.historial} moneda={i.moneda} color={dueno.color} objetivo={i.precio_objetivo} />
+                <Grafica puntos={i.historial} moneda={i.moneda} color={colorDe(dueno.color)} objetivo={i.precio_objetivo} />
                 <div className="stats">
                   <div><span>Mínimo</span><b>{euros(r.min, i.moneda)}</b></div>
                   <div><span>Media</span><b>{euros(r.media, i.moneda)}</b></div>
@@ -488,9 +600,9 @@ function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recar
         )}
 
         <div className="detalles">
-          <div className="detalle"><span className="detalle-et">Ganas</span><span className="detalle-val"><Corazones n={i.ganas} color={dueno.color} onCambiar={mio ? (n) => onGuardar({ id: i.id, ganas: n }) : undefined} /> <em>{GANAS[i.ganas]}</em></span></div>
-          <div className="detalle"><span className="detalle-et">Cuándo</span><span className="detalle-val">{c.emoji} {i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : c.txt}</span></div>
-          {i.precio_objetivo != null && <div className="detalle"><span className="detalle-et">Comprar si baja de</span><span className="detalle-val">{euros(i.precio_objetivo, i.moneda)}</span></div>}
+          <div className="detalle"><span className="detalle-et">Ganas</span><span className="detalle-val"><Corazones n={i.ganas} onCambiar={(n) => onGuardar({ id: i.id, ganas: n })} /> <em>{GANAS[i.ganas]}</em></span></div>
+          <div className="detalle"><span className="detalle-et">Cuándo</span><span className="detalle-val">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : c.txt}</span></div>
+          <div className="detalle"><span className="detalle-et">Avisar si baja de</span><span className="detalle-val">{i.precio_objetivo != null ? euros(i.precio_objetivo, i.moneda) : "—"}<button className="enlace" onClick={onPrecio}>Cambiar</button></span></div>
           {i.opciones && <div className="detalle"><span className="detalle-et">Talla, color…</span><span className="detalle-val">{i.opciones}</span></div>}
         </div>
 
@@ -500,11 +612,11 @@ function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recar
         {!mio && i.estado === "quiero" && (
           <div className="regalo">
             {i.reservado_por === yo ? (
-              <button className="btn regalo-btn hecho" onClick={() => onGuardar({ id: i.id, reservado_por: null }, "Ya no está reservado")}>🎀 Lo regalo yo · deshacer</button>
+              <button className="btn regalo-btn hecho" onClick={() => onGuardar({ id: i.id, reservado_por: null }, "Ya no está reservado")}>Lo regalo yo · deshacer</button>
             ) : i.reservado_por ? (
               <div className="aviso-suave">Ya está reservado</div>
             ) : (
-              <button className="btn regalo-btn" onClick={() => onGuardar({ id: i.id, reservado_por: yo }, `Reservado en secreto 🤫`)}>🎁 Se lo regalo yo</button>
+              <button className="btn regalo-btn" onClick={() => onGuardar({ id: i.id, reservado_por: yo }, "Reservado en secreto")}>Se lo regalo yo</button>
             )}
           </div>
         )}
@@ -512,16 +624,17 @@ function Ficha({ i, aj, yo, codigo, onEditar, onGuardar, onBorrar, avisar, recar
         <div className="acciones">
           {i.estado === "quiero" ? (
             <>
-              <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "conseguido" }, "¡Conseguido! 🎉")}>✓ Conseguido</button>
-              {mio && <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "descartado" }, "Descartado")}>Ya no lo quiero</button>}
+              <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "conseguido" }, "Marcado como conseguido")}>Conseguido</button>
+              <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "descartado" }, "Descartado")}>Descartar</button>
             </>
           ) : (
-            <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "quiero" }, "De vuelta a la lista")}>↺ Volver a la lista</button>
+            <button className="btn suave" onClick={() => onGuardar({ id: i.id, estado: "quiero" }, "De vuelta a la lista")}>Volver a la lista</button>
           )}
-          {mio && <button className="btn suave" onClick={onEditar}>Editar</button>}
-          {mio && (confirmar
-            ? <button className="btn peligro" onClick={onBorrar}>¿Borrar seguro?</button>
-            : <button className="btn suave peligro-txt" onClick={() => setConfirmar(true)}>Borrar</button>)}
+          <button className="btn suave" onClick={onEditar}>Editar</button>
+          <button className="btn suave" onClick={onPrecio}>Cambiar precio</button>
+          {confirmar
+            ? <button className="btn peligro" onClick={onBorrar}>Sí, borrar</button>
+            : <button className="btn suave peligro-txt" onClick={() => setConfirmar(true)}>Borrar</button>}
         </div>
         <div className="pie-ficha">Añadido {hace(i.creado)}{i.revisado ? ` · precio mirado ${hace(i.revisado)}` : ""}</div>
       </div>
@@ -539,7 +652,6 @@ function Editor({ inicial, aj, yo, onGuardar, onCancelar }: { inicial: Partial<I
   const [err, setErr] = useState("");
   const [mas, setMas] = useState(!nuevo && !!(inicial.opciones || inicial.precio_objetivo || inicial.descripcion));
   const set = <K extends keyof Item>(k: K, v: Item[K] | null) => setF((x) => ({ ...x, [k]: v }));
-  const persona = aj[(f.dueno as Quien) ?? yo];
   const inp = useRef<HTMLInputElement>(null);
   useEffect(() => { if (paso === "enlace") setTimeout(() => inp.current?.focus(), 250); }, [paso]);
 
@@ -568,8 +680,8 @@ function Editor({ inicial, aj, yo, onGuardar, onCancelar }: { inicial: Partial<I
         <h2 className="editor-titulo">Nuevo deseo</h2>
         <div className="para-quien">
           {(["a", "b"] as Quien[]).map((q) => (
-            <button key={q} className={"para-op" + (f.dueno === q ? " activo" : "")} style={{ ["--c" as string]: aj[q].color }} onClick={() => set("dueno", q)}>
-              <span className="avatar sm" style={{ background: aj[q].color }}>{aj[q].emoji}</span>{q === yo ? "Para mí" : `Para ${aj[q].nombre}`}
+            <button key={q} className={"para-op" + (f.dueno === q ? " activo" : "")} onClick={() => set("dueno", q)}>
+              <Avatar p={aj[q]} tam="xs" />{q === yo ? "Para mí" : `Para ${aj[q].nombre}`}
             </button>
           ))}
         </div>
@@ -584,31 +696,36 @@ function Editor({ inicial, aj, yo, onGuardar, onCancelar }: { inicial: Partial<I
     );
 
   return (
-    <div className="editor" style={{ ["--acento" as string]: persona.color }}>
-      <h2 className="editor-titulo">{nuevo ? "Cuéntanos más" : "Editar deseo"}</h2>
-      {f.url && <div className="enlace-puesto"><span>🔗 {dominio(f.url)}</span><button className="enlace" onClick={() => setPaso("enlace")}>Cambiar</button></div>}
+    <div className="editor">
+      <h2 className="editor-titulo">{nuevo ? "Nuevo deseo" : "Editar deseo"}</h2>
+      {f.url && <div className="enlace-puesto"><span>{dominio(f.url)}</span><button className="enlace" onClick={() => setPaso("enlace")}>Cambiar</button></div>}
 
       <label className="et">Qué es</label>
       <input className="campo" value={f.titulo ?? ""} placeholder="Nombre" maxLength={300} onChange={(e) => set("titulo", e.target.value)} />
 
-      <label className="et">¿Cuántas ganas?</label>
+      <label className="et">Ganas</label>
       <div className="ganas-edit">
-        <Corazones n={f.ganas ?? 3} color={persona.color} onCambiar={(n) => set("ganas", n)} />
+        <Corazones n={f.ganas ?? 3} onCambiar={(n) => set("ganas", n)} />
         <span className="ganas-txt">{GANAS[f.ganas ?? 3]}</span>
       </div>
 
-      <label className="et">¿Para cuándo?</label>
+      <label className="et">Para cuándo</label>
       <div className="chips-wrap">
-        {CUANDO.map((c) => <button key={c.id} className={"chip" + (f.cuando === c.id ? " activo" : "")} onClick={() => set("cuando", c.id)}>{c.emoji} {c.txt}</button>)}
+        {CUANDO.map((c) => <button key={c.id} className={"chip" + (f.cuando === c.id ? " activo" : "")} onClick={() => set("cuando", c.id)}>{c.txt}</button>)}
       </div>
       {f.cuando === "fecha" && <input type="date" className="campo fecha" value={f.fecha ?? ""} onChange={(e) => set("fecha", e.target.value)} />}
 
-      <label className="et">¿Por qué lo quieres?</label>
+      <label className="et">Por qué lo quieres</label>
       <textarea className="campo" rows={2} value={f.porque ?? ""} placeholder="Para el viaje, porque el mío está roto…" maxLength={2000} onChange={(e) => set("porque", e.target.value)} />
+
+      {!nuevo || !f.url ? <>
+        <label className="et">Precio</label>
+        <input className="campo" inputMode="decimal" value={f.precio ?? ""} placeholder="€" onChange={(e) => set("precio", (e.target.value.replace(",", ".") as unknown as number) || null)} />
+      </> : null}
 
       <label className="et">Categoría</label>
       <div className="chips-wrap">
-        {CATEGORIAS.map((c) => <button key={c.id} className={"chip" + (f.categoria === c.id ? " activo" : "")} onClick={() => set("categoria", f.categoria === c.id ? "" : c.id)}>{c.emoji} {c.id}</button>)}
+        {CATEGORIAS.map((c) => <button key={c.id} className={"chip" + (f.categoria === c.id ? " activo" : "")} onClick={() => set("categoria", f.categoria === c.id ? "" : c.id)}>{c.id}</button>)}
       </div>
 
       {!mas ? (
@@ -625,8 +742,6 @@ function Editor({ inicial, aj, yo, onGuardar, onCancelar }: { inicial: Partial<I
               <input className="campo" inputMode="decimal" value={f.precio_objetivo ?? ""} placeholder="€" onChange={(e) => set("precio_objetivo", (e.target.value.replace(",", ".") as unknown as number) || null)} />
             </div>
           </div>
-          <label className="et">Precio</label>
-          <input className="campo" inputMode="decimal" value={f.precio ?? ""} placeholder="€" onChange={(e) => set("precio", (e.target.value.replace(",", ".") as unknown as number) || null)} />
           <label className="et">Descripción</label>
           <textarea className="campo" rows={3} value={f.descripcion ?? ""}  maxLength={2000} onChange={(e) => set("descripcion", e.target.value)} />
           <label className="et">Foto (enlace a una imagen)</label>
@@ -643,30 +758,121 @@ function Editor({ inicial, aj, yo, onGuardar, onCancelar }: { inicial: Partial<I
   );
 }
 
-/* ---------------- Ajustes ---------------- */
-function AjustesVista({ aj, yo, codigo, onGuardar, cambiarYo, avisar }: { aj: Ajustes; yo: Quien; codigo: string; onGuardar: (a: Ajustes) => Promise<void>; cambiarYo: () => void; avisar: (t: string) => void }) {
-  const [n, setN] = useState<Ajustes>(aj);
-  const enlace = `${location.origin}${location.pathname}#c=${codigo}`;
-  const compartir = async () => {
-    if (navigator.share) { try { await navigator.share({ title: "Nuestra lista de deseos", url: enlace }); return; } catch { /* cancelado */ } }
-    await navigator.clipboard.writeText(enlace); avisar("Enlace copiado");
+/* ---------------- Cambiar precio ---------------- */
+function PrecioVista({ i, onGuardar, onCerrar }: { i: Item; onGuardar: (c: Partial<Item>, m?: string) => Promise<void>; onCerrar: () => void }) {
+  const aTexto = (n: number | null) => (n == null ? "" : String(n).replace(".", ","));
+  const [p, setP] = useState(aTexto(i.precio));
+  const [o, setO] = useState(aTexto(i.precio_objetivo));
+  const [err, setErr] = useState(""), [env, setEnv] = useState(false);
+  const num = (t: string) => { const v = t.trim().replace(/\s|€/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", "."); return v === "" ? null : Number(v); };
+  const guardar = async () => {
+    const np = num(p), no = num(o);
+    if ((np != null && (isNaN(np) || np < 0)) || (no != null && (isNaN(no) || no < 0))) { setErr("Escribe un número, por ejemplo 24,99"); return; }
+    const c: Partial<Item> = { id: i.id };
+    if (np !== i.precio && np != null) c.precio = np;
+    if (no !== i.precio_objetivo) c.precio_objetivo = no;
+    if (Object.keys(c).length === 1) { onCerrar(); return; }
+    setEnv(true);
+    try { await onGuardar(c, "Precio guardado"); } catch (x) { setErr(msg(x)); setEnv(false); }
   };
+  return (
+    <div className="editor">
+      <h2 className="editor-titulo">Cambiar precio</h2>
+      <div className="enlace-puesto"><span>{i.titulo || "Sin nombre"}</span></div>
+      <div className="dos-col">
+        <div>
+          <label className="et">Precio</label>
+          <input className="campo grande" inputMode="decimal" value={p} placeholder="€" autoFocus onChange={(e) => setP(e.target.value)} onKeyDown={(e) => e.key === "Enter" && guardar()} />
+        </div>
+        <div>
+          <label className="et">Avisar si baja de</label>
+          <input className="campo grande" inputMode="decimal" value={o} placeholder="€" onChange={(e) => setO(e.target.value)} onKeyDown={(e) => e.key === "Enter" && guardar()} />
+        </div>
+      </div>
+      {i.precio_manual && i.url && (
+        <button className="enlace" onClick={async () => { setEnv(true); await onGuardar({ id: i.id, precio_manual: false }, "Se usará el precio de la tienda"); }}>Usar el precio de la tienda</button>
+      )}
+      {err && <div className="aviso-error">{err}</div>}
+      <div className="editor-botones">
+        <button className="btn suave" onClick={onCerrar}>Cancelar</button>
+        <button className="btn grande" disabled={env} onClick={guardar}>{env ? "Guardando…" : "Guardar"}</button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Ajustes ---------------- */
+function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar }: {
+  aj: Ajustes; yo: Quien; us: Usuarios; codigo: string; onGuardar: (a: Ajustes) => Promise<void>; recargarUs: () => Promise<void>; salir: () => void; avisar: (t: string) => void;
+}) {
+  const [n, setN] = useState<Ajustes>(aj);
+  const [inv, setInv] = useState<string | null>(null);
+  const [claveAb, setClaveAb] = useState(false);
+  const [vieja, setVieja] = useState(""), [nueva, setNueva] = useState("");
+  const [err, setErr] = useState("");
+  const el = otro(yo);
   const cambiado = JSON.stringify(n) !== JSON.stringify(aj);
+  const persona = (q: Quien) => (
+    <div className="persona-fila" key={q}>
+      <Avatar p={n[q]} tam="md" />
+      <div className="persona-datos">
+        <input className="campo" value={n[q].nombre} maxLength={24} onChange={(e) => setN({ ...n, [q]: { ...n[q], nombre: e.target.value } })} aria-label="Nombre" />
+        <div className="fila-colores">
+          {COLORES.map((c) => <button key={c} className={"color-op" + (colorDe(n[q].color) === c ? " sel" : "")} style={{ background: c }} onClick={() => setN({ ...n, [q]: { ...n[q], color: c } })} aria-label="Color" />)}
+        </div>
+      </div>
+    </div>
+  );
+  const invitar = async () => {
+    setErr("");
+    try { setInv(`${location.origin}${location.pathname}#inv=${await api.invitacion(codigo, el)}`); } catch (x) { setErr(msg(x)); }
+  };
+  const compartir = async () => {
+    if (!inv) return;
+    if (navigator.share) { try { await navigator.share({ title: "Lista de deseos", url: inv }); return; } catch { /* cancelado */ } }
+    await navigator.clipboard.writeText(inv); avisar("Enlace copiado");
+  };
+  const cambiarClave = async () => {
+    setErr("");
+    try { await api.cambiarClave(codigo, yo, vieja, nueva); setClaveAb(false); setVieja(""); setNueva(""); avisar("Contraseña cambiada"); } catch (x) { setErr(msg(x)); }
+  };
   return (
     <div className="editor">
       <h2 className="editor-titulo">Ajustes</h2>
-      <div className="pareja-form">
-        <PersonaForm p={n.a} set={(p) => setN({ ...n, a: p })} ph="Nombre" />
-        <div className="corazon-medio">♥</div>
-        <PersonaForm p={n.b} set={(p) => setN({ ...n, b: p })} ph="Nombre" />
+      <h3 className="seccion">Personas</h3>
+      {persona(yo)}
+      {persona(el)}
+      {cambiado && <button className="btn ancho" disabled={!n.a.nombre.trim() || !n.b.nombre.trim()} onClick={() => onGuardar(n)}>Guardar cambios</button>}
+
+      <h3 className="seccion">Cuentas</h3>
+      <div className="detalles">
+        <div className="detalle"><span className="detalle-et">Tu usuario</span><span className="detalle-val">{us[yo]}</span></div>
+        <div className="detalle">
+          <span className="detalle-et">{aj[el].nombre}</span>
+          <span className="detalle-val">{us[el] ?? <button className="enlace" onClick={invitar}>Invitar</button>}</span>
+        </div>
       </div>
-      {cambiado && <button className="btn grande ancho" onClick={() => onGuardar(n)}>Guardar cambios</button>}
-      <div className="bloque">
-        <h3>Enlace de la lista</h3>
-        <div className="caja-enlace"><input className="campo" readOnly value={enlace} onFocus={(e) => e.target.select()} /><button className="btn" onClick={compartir}>Compartir</button></div>
-      </div>
+      {inv && !us[el] && (
+        <div className="caja-enlace">
+          <input className="campo" readOnly value={inv} onFocus={(e) => e.target.select()} />
+          <button className="btn" onClick={compartir}>Compartir</button>
+        </div>
+      )}
+      {inv && !us[el] && <button className="enlace" onClick={recargarUs}>Actualizar</button>}
+
+      {claveAb ? (
+        <div className="bloque">
+          <label className="et">Contraseña actual</label>
+          <input className="campo" type="password" autoComplete="current-password" value={vieja} onChange={(e) => setVieja(e.target.value)} />
+          <label className="et">Contraseña nueva</label>
+          <input className="campo" type="password" autoComplete="new-password" value={nueva} onChange={(e) => setNueva(e.target.value)} />
+          <div className="acciones"><button className="btn suave" onClick={() => setClaveAb(false)}>Cancelar</button><button className="btn" disabled={!vieja || !nueva} onClick={cambiarClave}>Cambiar contraseña</button></div>
+        </div>
+      ) : null}
+      {err && <div className="aviso-error">{err}</div>}
       <div className="acciones">
-        <button className="btn suave" onClick={cambiarYo}>No soy {aj[yo].nombre}</button>
+        {!claveAb && <button className="btn suave" onClick={() => setClaveAb(true)}>Cambiar contraseña</button>}
+        <button className="btn suave peligro-txt" onClick={salir}>Cerrar sesión</button>
       </div>
     </div>
   );

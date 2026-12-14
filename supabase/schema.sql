@@ -32,6 +32,7 @@ create table if not exists public.wl_items (
   creado timestamptz not null default now(),
   actualizado timestamptz not null default now()
 );
+alter table public.wl_items add column if not exists precio_manual boolean not null default false;
 create index if not exists wl_items_espacio on public.wl_items(espacio);
 create table if not exists public.wl_precios (
   id bigserial primary key,
@@ -107,6 +108,8 @@ begin
     imagen = case when p_item ? 'imagen' then nullif(left(p_item->>'imagen', 2000),'') else imagen end,
     tienda = case when p_item ? 'tienda' then left(p_item->>'tienda', 100) else tienda end,
     precio = case when p_item ? 'precio' then nullif(p_item->>'precio','')::numeric else precio end,
+    precio_manual = case when p_item ? 'precio' then nullif(p_item->>'precio','') is not null
+                         when p_item ? 'precio_manual' then coalesce((p_item->>'precio_manual')::boolean, false) else precio_manual end,
     moneda = coalesce(nullif(p_item->>'moneda',''), moneda),
     descripcion = case when p_item ? 'descripcion' then left(coalesce(p_item->>'descripcion',''), 2000) else descripcion end,
     porque = case when p_item ? 'porque' then left(coalesce(p_item->>'porque',''), 2000) else porque end,
@@ -124,6 +127,10 @@ begin
   -- enlace nuevo o cambiado: que el robot lo mire
   if coalesce(p_item->>'url','') <> '' and coalesce(p_item->>'url','') is distinct from coalesce(v_url_antes,'') then
     update wl_items set pendiente = true, error = null where id = v_id;
+  end if;
+  -- volver al precio de la tienda: que el robot lo mire ya
+  if p_item ? 'precio_manual' and not coalesce((p_item->>'precio_manual')::boolean, false) and not (p_item ? 'precio') then
+    update wl_items set pendiente = (url is not null) where id = v_id;
   end if;
   -- precio puesto a mano: va al historial
   if p_item ? 'precio' and nullif(p_item->>'precio','') is not null then
@@ -179,12 +186,12 @@ begin
     imagen = coalesce(imagen, nullif(p_datos->>'imagen','')),
     tienda = coalesce(nullif(tienda,''), nullif(p_datos->>'tienda','')),
     moneda = coalesce(nullif(p_datos->>'moneda',''), moneda),
-    precio = coalesce(nullif(p_datos->>'precio','')::numeric, precio),
+    precio = case when precio_manual then precio else coalesce(nullif(p_datos->>'precio','')::numeric, precio) end,
     error = nullif(p_datos->>'error',''),
     pendiente = false, revisado = now()
   where id = p_id;
   n := nullif(p_datos->>'precio','')::numeric;
-  if n is not null then
+  if n is not null and not (select precio_manual from wl_items where id = p_id) then
     select precio, fecha into ult, ult_f from wl_precios where item = p_id order by fecha desc limit 1;
     -- un punto por día como mucho, y siempre que cambie
     if ult is null or ult <> n or ult_f < now() - interval '20 hours' then
