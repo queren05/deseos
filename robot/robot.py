@@ -15,11 +15,34 @@ def rpc(nombre, datos):
         return json.loads(b) if b.strip() else None
 
 
+_cambios = {"dia": None, "tasas": {}}
+
+
+def a_euros(d):
+    """Pasa a euros los precios en otra moneda (cambio diario del Banco Central Europeo)."""
+    m = (d.get("moneda") or "EUR").upper()
+    if d.get("precio") is None or m == "EUR":
+        return d
+    hoy = time.strftime("%Y-%m-%d")
+    if _cambios["dia"] != hoy:
+        try:
+            with urllib.request.urlopen("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml", timeout=20) as r:
+                import re
+                _cambios["tasas"] = {k: float(v) for k, v in re.findall(r"currency='([A-Z]{3})' rate='([0-9.]+)'", r.read().decode())}
+                _cambios["dia"] = hoy
+        except Exception:
+            pass
+    t = _cambios["tasas"].get(m)
+    if t:
+        d = {**d, "precio": round(d["precio"] / t, 2), "moneda": "EUR"}
+    return d
+
+
 def vuelta():
     hecho = 0
     for it in rpc("wl_robot_trabajo", {"p_horas": 12}) or []:
         try:
-            d = leer(it["url"])
+            d = a_euros(leer(it["url"]))
         except Exception as e:
             d = {"error": "No se ha podido abrir el enlace"}
             print("fallo", it["url"], e, flush=True)
