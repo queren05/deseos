@@ -12,6 +12,25 @@ export const CUANDO: { id: string; txt: string; emoji: string }[] = [
   { id: "fecha", txt: "Fecha concreta", emoji: "📌" },
 ];
 export const cuandoDe = (id: string) => CUANDO.find((c) => c.id === id) ?? CUANDO[7];
+
+/** Días que faltan para la ocasión de un deseo (null si no se sabe). */
+export function diasPara(cuando: string, fecha: string | null, cumple?: string, aniversario?: string): number | null {
+  const fijo: Record<string, string | undefined> = { navidad: "12-25", reyes: "01-06", sanvalentin: "02-14", cumple: cumple?.slice(5), aniversario: aniversario?.slice(5) };
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  if (cuando === "fecha" && fecha) return Math.round((+new Date(fecha + "T00:00:00") - +hoy) / 864e5);
+  const md = fijo[cuando];
+  if (!md || !/^\d\d-\d\d$/.test(md)) return null;
+  let d = new Date(`${hoy.getFullYear()}-${md}T00:00:00`);
+  if (d < hoy) d = new Date(`${hoy.getFullYear() + 1}-${md}T00:00:00`);
+  return Math.round((+d - +hoy) / 864e5);
+}
+export function faltan(n: number | null) {
+  if (n === null) return "";
+  if (n < 0) return "ya pasó";
+  if (n === 0) return "hoy";
+  if (n === 1) return "mañana";
+  return `${n} días`;
+}
 export const ORDEN_CUANDO: Record<string, number> = { ya: 0, fecha: 1, mes: 2, cumple: 3, aniversario: 4, navidad: 5, reyes: 6, sanvalentin: 7, "algun-dia": 9 };
 
 export const GANAS = ["", "Capricho", "Me haría ilusión", "Lo quiero", "Lo quiero mucho", "Lo necesito"];

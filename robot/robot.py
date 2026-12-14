@@ -49,13 +49,42 @@ def vuelta():
         rpc("wl_robot_poner", {"p_id": it["id"], "p_datos": d})
         print(time.strftime("%H:%M"), "pend" if it["pendiente"] else "rev", d.get("precio"), d.get("error", ""), it["url"][:80], flush=True)
         hecho += 1
+        try:
+            avisos()
+        except Exception:
+            traceback.print_exc()
         if not it["pendiente"]:
             time.sleep(8)  # sin prisa con las revisiones
     return hecho
 
 
+def avisos():
+    """Manda al móvil los avisos de bajadas de precio."""
+    from pywebpush import webpush, WebPushException
+    for a in rpc("wl_robot_avisos", {}) or []:
+        caducados = []
+        datos = json.dumps({"title": a["titulo"], "body": a["texto"], "url": "/deseos/" + (f"#item={a['item']}" if a.get("item") else "")}, ensure_ascii=False)
+        for sub in a["subs"]:
+            try:
+                webpush(sub, datos, vapid_private_key="/home/david/.deseos-vapid",
+                        vapid_claims={"sub": "https://queren05.github.io/deseos/"}, ttl=86400, timeout=20)
+            except WebPushException as e:
+                if e.response is not None and e.response.status_code in (404, 410):
+                    caducados.append(sub.get("endpoint"))
+                else:
+                    print("aviso fallido", e, flush=True)
+            except Exception as e:
+                print("aviso fallido", e, flush=True)
+        rpc("wl_robot_avisado", {"p_id": a["id"], "p_caducados": caducados})
+        print(time.strftime("%H:%M"), "aviso", a["titulo"], "→", len(a["subs"]), "dispositivos", flush=True)
+
+
 if __name__ == "__main__":
     while True:
+        try:
+            avisos()
+        except Exception:
+            traceback.print_exc()
         try:
             vuelta()
         except Exception:

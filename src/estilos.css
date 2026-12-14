@@ -354,3 +354,12 @@ h1, h2, h3 { font-weight: 650; letter-spacing: -.018em; margin: 0; }
 }
 
 .ficha-cuerpo { min-width: 0; }
+
+/* novedades y fechas */
+.punto-nuevo { width: 7px; height: 7px; border-radius: 50%; background: var(--azul); flex: none; }
+.etiqueta-nuevo { display: inline-block; margin-right: 8px; background: var(--azul); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 4px; letter-spacing: .05em; vertical-align: 1px; }
+.cuando-mini b { font-weight: 500; color: var(--tinta-3); }
+.cuando-mini b.pronto { color: var(--rojo); font-weight: 600; }
+.fecha-fila { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--tinta-2); font-weight: 500; }
+.fecha-fila .campo { width: auto; max-width: 190px; padding: 8px 10px; font-size: 15px; }
+.editor > .fecha-fila { padding: 10px 0 4px 50px; }

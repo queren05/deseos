@@ -2,10 +2,10 @@ const SB = "https://crigyravdsifkffpchlg.supabase.co";
 const KEY = "sb_publishable_6GUqiZP5JAf43jBGrjZ1YA_jmZ6n8R7";
 
 export type Quien = "a" | "b";
-export type Persona = { nombre: string; color: string; emoji?: string };
+export type Persona = { nombre: string; color: string; emoji?: string; cumple?: string };
 export type Sesion = { token: string; quien: Quien };
 export type Usuarios = { a: string | null; b: string | null };
-export type Ajustes = { a: Persona; b: Persona; categorias?: string[] };
+export type Ajustes = { a: Persona; b: Persona; categorias?: string[]; aniversario?: string };
 export type Estado = "quiero" | "conseguido" | "descartado";
 export type Item = {
   id: string;
@@ -69,6 +69,9 @@ export const api = {
   invitado: (inv: string) => rpc<{ quien: Quien; ajustes: Ajustes }>("wl_invitado", { p_inv: inv }),
   registroInv: (inv: string, usuario: string, clave: string) => rpc<Sesion>("wl_registro_inv", { p_inv: inv, p_usuario: usuario, p_clave: clave }),
   cambiarClave: (codigo: string, quien: Quien, vieja: string, nueva: string) => rpc<boolean>("wl_cambiar_clave", { p_codigo: codigo, p_quien: quien, p_vieja: vieja, p_nueva: nueva }),
+  pushAlta: (codigo: string, quien: Quien, sub: PushSubscriptionJSON) => rpc<boolean>("wl_push_alta", { p_codigo: codigo, p_quien: quien, p_sub: sub }),
+  pushBaja: (codigo: string, endpoint: string) => rpc<boolean>("wl_push_baja", { p_codigo: codigo, p_endpoint: endpoint }),
+  pushPrueba: (codigo: string, quien: Quien) => rpc<boolean>("wl_push_prueba", { p_codigo: codigo, p_quien: quien }),
   ajustes: (codigo: string, ajustes?: Ajustes) => rpc<Ajustes>("wl_ajustes", { p_codigo: codigo, p_ajustes: ajustes ?? null }),
   lista: async (codigo: string, yo: Quien) => (await rpc<Item[]>("wl_lista", { p_codigo: codigo, p_yo: yo })).map(arreglar),
   guardar: async (codigo: string, item: Partial<Item>) => arreglar(await rpc<Item>("wl_guardar", { p_codigo: codigo, p_item: item })),

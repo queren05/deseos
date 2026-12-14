@@ -186,7 +186,7 @@ end $$;
 
 create or replace function public.wl_robot_poner(p_clave text, p_id uuid, p_datos jsonb) returns boolean
 language plpgsql security definer set search_path = public, extensions as $$
-declare n numeric; ult numeric; ult_f timestamptz;
+declare n numeric; ult numeric; ult_f timestamptz; it wl_items;
 begin
   if not wl__robot_ok(p_clave) then raise exception 'no'; end if;
   update wl_items set
@@ -206,8 +206,19 @@ begin
     if ult is null or ult <> n or ult_f < now() - interval '20 hours' then
       insert into wl_precios(item, precio) values (p_id, n);
     end if;
+    -- aviso al móvil si baja un 5 % o más, o si cruza el precio que se quería
+    if ult is not null and n < ult then
+      select * into it from wl_items where id = p_id;
+      if it.estado = 'quiero' and (n <= ult * 0.95 or (it.precio_objetivo is not null and n <= it.precio_objetivo and ult > it.precio_objetivo))
+         and not exists (select 1 from wl_items p where p.id = it.padre and p.estado <> 'quiero') then
+        insert into wl_avisos(espacio, item, titulo, texto) values (it.espacio, coalesce(it.padre, it.id),
+          case when it.precio_objetivo is not null and n <= it.precio_objetivo then 'Ya está al precio que queríais' else 'Ha bajado de precio' end,
+          left(coalesce(nullif(it.titulo,''), 'Un deseo'), 70) || ': ' || replace(to_char(ult, 'FM999990.00'), '.', ',') || ' € → ' || replace(to_char(n, 'FM999990.00'), '.', ',') || ' €'
+          || coalesce(' en ' || nullif(it.tienda, ''), ''));
+      end if;
+    end if;
   end if;
-  return found;
+  return true;
 end $$;
 
 grant execute on function public.wl_crear(text, jsonb), public.wl_ajustes(text, jsonb), public.wl_lista(text, text),

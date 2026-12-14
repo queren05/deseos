@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { api, type Ajustes, type Item, type Persona, type Quien, type Estado, type Sesion, type Usuarios } from "./api";
-import { CATEGORIAS, COLORES, CUANDO, GANAS, ORDEN_CUANDO, colorDe, cuandoDe, dominio, euros, hace, inicial, resumen, senal, urlValida } from "./util";
+import { CATEGORIAS, COLORES, CUANDO, GANAS, ORDEN_CUANDO, colorDe, cuandoDe, diasPara, faltan, dominio, euros, hace, inicial, resumen, senal, urlValida } from "./util";
 import { Grafica, Mini } from "./Grafica";
 
 const LS_C = "deseos.codigo", LS_YO = "deseos.yo";
@@ -210,6 +210,12 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   const [ajustesAb, setAjustesAb] = useState(false);
   const [precioDe, setPrecioDe] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [visto] = useState(() => localStorage.getItem("deseos.visto." + yo) ?? new Date().toISOString());
+  useEffect(() => {
+    const t = setTimeout(() => localStorage.setItem("deseos.visto." + yo, new Date().toISOString()), 4000);
+    return () => clearTimeout(t);
+  }, [yo]);
+  const esNuevo = (i: Item) => i.dueno !== yo && !i.padre && i.creado > visto;
   const t0 = useRef<number>();
 
   const avisar = useCallback((t: string) => {
@@ -221,6 +227,14 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   }, [codigo, yo]);
 
   useEffect(() => { cargar(); }, [cargar]);
+  useEffect(() => {
+    const mirar = () => {
+      const m = location.hash.match(/item=([0-9a-f-]{36})/);
+      if (m) { setAbierto(m[1]); history.replaceState(null, "", location.pathname + location.search); }
+    };
+    mirar(); addEventListener("hashchange", mirar);
+    return () => removeEventListener("hashchange", mirar);
+  }, []);
   const hayPendientes = items?.some((i) => i.pendiente) ?? false;
   useEffect(() => {
     const ms = hayPendientes ? 2500 : 20000;
@@ -318,6 +332,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
                 {vista === v && <motion.span layoutId="pestana-fondo" className="pestana-fondo" transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
                 <span className="pestana-txt">
                   {v === "todo" ? "Juntos" : v === yo ? "Mis deseos" : aj[v].nombre}
+                  {v === otro(yo) && (items ?? []).some((i) => esNuevo(i) && i.estado === "quiero") && <span className="punto-nuevo" aria-label="Novedades" />}
                 </span>
               </button>
             ))}
@@ -390,7 +405,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
           <motion.div className={"rejilla " + modo} layout>
             <AnimatePresence initial={false}>
               {visibles.map((i) => (
-                <Tarjeta key={i.id} i={i} alts={alts[i.id] ?? []} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
+                <Tarjeta key={i.id} i={i} alts={alts[i.id] ?? []} nuevo={esNuevo(i)} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
                   onEditar={() => setEditando(i)} onPrecio={() => setPrecioDe(i.id)} onGuardar={guardar} onBorrar={() => borrar(i.id)} />
               ))}
             </AnimatePresence>
@@ -476,8 +491,8 @@ function Foto({ src, alt, className }: { src: string | null; alt: string; classN
   return <img className={className} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setMal(true)} />;
 }
 
-function Tarjeta({ i, alts, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
-  i: Item; alts: Item[]; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
+function Tarjeta({ i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
+  i: Item; alts: Item[]; nuevo: boolean; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void;
 }) {
   const s = senal(i);
@@ -495,7 +510,7 @@ function Tarjeta({ i, alts, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, o
       </div>
       <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
       <div className="tarjeta-cuerpo">
-        <div className="tarjeta-tienda">{alts.length ? `${alts.length + 1} opciones` : i.tienda || dominio(i.url) || i.categoria || ""}</div>
+        <div className="tarjeta-tienda">{nuevo && <span className="etiqueta-nuevo">Nuevo</span>}{alts.length ? `${alts.length + 1} opciones` : i.tienda || dominio(i.url) || i.categoria || ""}</div>
         <div className="tarjeta-titulo">{i.titulo || (i.pendiente ? "…" : "Sin nombre")}</div>
         <div className="tarjeta-pie">
           <div className="precio-fila">
@@ -504,7 +519,7 @@ function Tarjeta({ i, alts, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, o
           </div>
           <div className="meta-fila">
             <Corazones n={i.ganas} peque />
-            <span className="cuando-mini">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : c.txt}</span>
+            <span className="cuando-mini">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : c.txt}{(() => { const d = diasPara(i.cuando, i.fecha, dueno.cumple, aj.aniversario); return d !== null && d >= 0 && d <= 60 ? <b className={d <= 14 ? "pronto" : ""}> · {faltan(d)}</b> : null; })()}</span>
           </div>
         </div>
       </div>
@@ -715,7 +730,7 @@ function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorr
 
         <div className="detalles">
           <div className="detalle"><span className="detalle-et">Ganas</span><span className="detalle-val"><Corazones n={i.ganas} onCambiar={(n) => onGuardar({ id: i.id, ganas: n })} /> <em>{GANAS[i.ganas]}</em></span></div>
-          <div className="detalle"><span className="detalle-et">Cuándo</span><span className="detalle-val">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : c.txt}</span></div>
+          <div className="detalle"><span className="detalle-et">Cuándo</span><span className="detalle-val">{i.cuando === "fecha" && i.fecha ? new Date(i.fecha).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) : c.txt}{(() => { const d = diasPara(i.cuando, i.fecha, dueno.cumple, aj.aniversario); return d !== null && d >= 0 ? <em>{d <= 1 ? faltan(d) : `faltan ${faltan(d)}`}</em> : null; })()}</span></div>
           <div className="detalle"><span className="detalle-et">Avisar si baja de</span><span className="detalle-val">{i.precio_objetivo != null ? euros(i.precio_objetivo, i.moneda) : "—"}<button className="enlace" onClick={onPrecio}>Cambiar</button></span></div>
           {i.opciones && <div className="detalle"><span className="detalle-et">Talla, color…</span><span className="detalle-val">{i.opciones}</span></div>}
         </div>
@@ -915,6 +930,59 @@ function PrecioVista({ i, onGuardar, onCerrar }: { i: Item; onGuardar: (c: Parti
   );
 }
 
+/* ---------------- Avisos al móvil ---------------- */
+const VAPID = "BBS9UPiZ9DJzGjiO_BRQ_ELpnN3_yEc1ozQi6Xet15Xcbs3A-t51xSwjRkWQuuvn-N7HAG1eSKgUzv6WEO3mr4Y";
+function claveBytes(b64: string) {
+  const s = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64.length % 4)) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+function Avisos({ codigo, yo, avisar }: { codigo: string; yo: Quien; avisar: (t: string) => void }) {
+  const soporta = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const [sub, setSub] = useState<PushSubscription | null>(null);
+  const [cargando, setCargando] = useState(true);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!soporta) { setCargando(false); return; }
+    navigator.serviceWorker.ready.then((r) => r.pushManager.getSubscription()).then((s) => {
+      setSub(s); setCargando(false);
+      if (s) api.pushAlta(codigo, yo, s.toJSON()).catch(() => {});
+    }).catch(() => setCargando(false));
+  }, [codigo, yo, soporta]);
+  const activar = async () => {
+    setErr("");
+    try {
+      if ((await Notification.requestPermission()) !== "granted") { setErr("No has dado permiso para los avisos"); return; }
+      const r = await navigator.serviceWorker.ready;
+      const s = (await r.pushManager.getSubscription()) ?? await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: claveBytes(VAPID) });
+      await api.pushAlta(codigo, yo, s.toJSON());
+      setSub(s); avisar("Avisos activados");
+    } catch (x) { setErr(msg(x)); }
+  };
+  const desactivar = async () => {
+    if (!sub) return;
+    await api.pushBaja(codigo, sub.endpoint).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+    setSub(null); avisar("Avisos desactivados");
+  };
+  const ios = /iPhone|iPad/.test(navigator.userAgent);
+  return (
+    <>
+      <h3 className="seccion">Avisos de bajadas de precio</h3>
+      <div className="detalles">
+        <div className="detalle">
+          <span className="detalle-et">Este dispositivo</span>
+          <span className="detalle-val">
+            {cargando ? "…" : !soporta ? (ios ? "Ábrela desde la pantalla de inicio" : "No disponible") : sub
+              ? <><em>Activados</em><button className="enlace" onClick={() => api.pushPrueba(codigo, yo).then(() => avisar("Aviso de prueba enviado")).catch((x) => setErr(msg(x)))}>Probar</button><button className="enlace peligro-txt" onClick={desactivar}>Quitar</button></>
+              : <button className="btn" onClick={activar}>Activar</button>}
+          </span>
+        </div>
+      </div>
+      {err && <div className="aviso-error">{err}</div>}
+    </>
+  );
+}
+
 /* ---------------- Ajustes ---------------- */
 function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar }: {
   aj: Ajustes; yo: Quien; us: Usuarios; codigo: string; onGuardar: (a: Ajustes) => Promise<void>; recargarUs: () => Promise<void>; salir: () => void; avisar: (t: string) => void;
@@ -934,6 +1002,7 @@ function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar
         <div className="fila-colores">
           {COLORES.map((c) => <button key={c} className={"color-op" + (colorDe(n[q].color) === c ? " sel" : "")} style={{ background: c }} onClick={() => setN({ ...n, [q]: { ...n[q], color: c } })} aria-label="Color" />)}
         </div>
+        <label className="fecha-fila"><span>Cumpleaños</span><input type="date" className="campo" value={n[q].cumple ?? ""} onChange={(e) => setN({ ...n, [q]: { ...n[q], cumple: e.target.value || undefined } })} /></label>
       </div>
     </div>
   );
@@ -956,7 +1025,10 @@ function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar
       <h3 className="seccion">Personas</h3>
       {persona(yo)}
       {persona(el)}
+      <label className="fecha-fila"><span>Aniversario</span><input type="date" className="campo" value={n.aniversario ?? ""} onChange={(e) => setN({ ...n, aniversario: e.target.value || undefined })} /></label>
       {cambiado && <button className="btn ancho" disabled={!n.a.nombre.trim() || !n.b.nombre.trim()} onClick={() => onGuardar(n)}>Guardar cambios</button>}
+
+      <Avisos codigo={codigo} yo={yo} avisar={avisar} />
 
       <h3 className="seccion">Cuentas</h3>
       <div className="detalles">
