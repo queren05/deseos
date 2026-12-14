@@ -241,6 +241,11 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     if (msg) avisar(msg);
     return it;
   };
+  const borrarAlt = async (id: string) => {
+    await api.borrar(codigo, id);
+    setItems((xs) => (xs ?? []).filter((x) => x.id !== id));
+    avisar("Alternativa borrada");
+  };
   const borrar = async (id: string) => {
     await api.borrar(codigo, id);
     setItems((xs) => (xs ?? []).filter((x) => x.id !== id));
@@ -248,7 +253,14 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     avisar("Borrado");
   };
 
-  const deVista = (items ?? []).filter((i) => vista === "todo" || i.dueno === vista);
+  const alts = useMemo(() => {
+    const m: Record<string, Item[]> = {};
+    for (const x of items ?? []) if (x.padre) (m[x.padre] ??= []).push(x);
+    for (const k in m) m[k].sort((a, b) => +new Date(a.creado) - +new Date(b.creado));
+    return m;
+  }, [items]);
+  const rango = (i: Item) => rangoDe(i, alts[i.id]);
+  const deVista = (items ?? []).filter((i) => !i.padre && (vista === "todo" || i.dueno === vista));
   const cuenta = (e: Estado) => deVista.filter((i) => i.estado === e).length;
   const visibles = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -256,20 +268,20 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     if (cat) l = l.filter((i) => i.categoria === cat);
     if (cuando) l = l.filter((i) => i.cuando === cuando);
     if (q) l = l.filter((i) => [i.titulo, i.descripcion, i.porque, i.tienda, i.categoria, i.opciones].join(" ").toLowerCase().includes(q));
-    const p = (i: Item) => i.precio ?? Infinity;
+    const p = (i: Item) => rango(i)?.min ?? Infinity;
     const s = [...l];
     switch (orden) {
       case "ganas": s.sort((x, y) => y.ganas - x.ganas || +new Date(y.creado) - +new Date(x.creado)); break;
       case "reciente": s.sort((x, y) => +new Date(y.creado) - +new Date(x.creado)); break;
       case "barato": s.sort((x, y) => p(x) - p(y)); break;
-      case "caro": s.sort((x, y) => (y.precio ?? -1) - (x.precio ?? -1)); break;
+      case "caro": s.sort((x, y) => (rango(y)?.max ?? -1) - (rango(x)?.max ?? -1)); break;
       case "cuando": s.sort((x, y) => (ORDEN_CUANDO[x.cuando] ?? 8) - (ORDEN_CUANDO[y.cuando] ?? 8) || (x.fecha ?? "9").localeCompare(y.fecha ?? "9")); break;
       case "bajadas": s.sort((x, y) => (senal(y)?.tipo === "baja" || senal(y)?.tipo === "minimo" || senal(y)?.tipo === "objetivo" ? 1 : 0) - (senal(x)?.tipo === "baja" || senal(x)?.tipo === "minimo" || senal(x)?.tipo === "objetivo" ? 1 : 0) || y.ganas - x.ganas); break;
     }
     return s;
-  }, [deVista, estado, cat, cuando, busca, orden]);
+  }, [deVista, estado, cat, cuando, busca, orden, alts]);
 
-  const total = visibles.reduce((a, i) => a + (i.precio ?? 0), 0);
+  const total = visibles.reduce((a, i) => a + (rango(i)?.min ?? 0), 0);
   const bajadas = deVista.filter((i) => i.estado === "quiero" && ["baja", "minimo", "objetivo"].includes(senal(i)?.tipo ?? "")).length;
   const catsUsadas = CATEGORIAS.filter((c) => deVista.some((i) => i.categoria === c.id && i.estado === estado));
   const cuandosUsados = CUANDO.filter((c) => deVista.some((i) => i.cuando === c.id && i.estado === estado));
@@ -349,7 +361,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
           <motion.div className="rejilla" layout>
             <AnimatePresence initial={false}>
               {visibles.map((i) => (
-                <Tarjeta key={i.id} i={i} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
+                <Tarjeta key={i.id} i={i} alts={alts[i.id] ?? []} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
                   onEditar={() => setEditando(i)} onPrecio={() => setPrecioDe(i.id)} onGuardar={guardar} onBorrar={() => borrar(i.id)} />
               ))}
             </AnimatePresence>
@@ -364,7 +376,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
       <AnimatePresence>
         {sel && (
           <Hoja key="ficha" onCerrar={() => setAbierto(null)}>
-            <Ficha i={sel} aj={aj} yo={yo} codigo={codigo}
+            <Ficha i={sel} alts={alts[sel.id] ?? []} aj={aj} yo={yo} codigo={codigo} onPrecioDe={setPrecioDe} onBorrarAlt={borrarAlt}
               onEditar={() => { setEditando(sel); }} onPrecio={() => setPrecioDe(sel.id)}
               onGuardar={guardar} onBorrar={() => borrar(sel.id)} avisar={avisar} recargar={cargar} />
           </Hoja>
@@ -430,8 +442,8 @@ function Foto({ src, alt, className }: { src: string | null; alt: string; classN
   return <img className={className} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setMal(true)} />;
 }
 
-function Tarjeta({ i, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
-  i: Item; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
+function Tarjeta({ i, alts, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
+  i: Item; alts: Item[]; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void;
 }) {
   const s = senal(i);
@@ -449,11 +461,11 @@ function Tarjeta({ i, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuard
         <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
       </div>
       <div className="tarjeta-cuerpo">
-        <div className="tarjeta-tienda">{i.tienda || dominio(i.url) || i.categoria || ""}</div>
+        <div className="tarjeta-tienda">{alts.length ? `${alts.length + 1} opciones` : i.tienda || dominio(i.url) || i.categoria || ""}</div>
         <div className="tarjeta-titulo">{i.titulo || (i.pendiente ? "…" : "Sin nombre")}</div>
         <div className="tarjeta-pie">
           <div className="precio-fila">
-            <span className="precio">{i.precio != null ? euros(i.precio, i.moneda) : i.pendiente ? "…" : ""}</span>
+            <span className="precio">{textoPrecio(i, alts)}</span>
             <Mini puntos={i.historial} color={colorDe(dueno.color)} />
           </div>
           <div className="meta-fila">
@@ -503,6 +515,71 @@ function Menu({ i, onEditar, onPrecio, onGuardar, onBorrar }: { i: Item; onEdita
   );
 }
 
+function rangoDe(i: Item, alts?: Item[]) {
+  const ps = [i, ...(alts ?? [])].map((x) => x.precio).filter((x): x is number => x != null);
+  return ps.length ? { min: Math.min(...ps), max: Math.max(...ps) } : null;
+}
+function textoPrecio(i: Item, alts: Item[]) {
+  const r = rangoDe(i, alts);
+  if (!r) return i.pendiente || alts.some((a) => a.pendiente) ? "…" : "";
+  if (r.max - r.min < 0.01) return euros(r.min, i.moneda);
+  return `${euros(r.min, i.moneda, r.min % 1 !== 0)} – ${euros(r.max, i.moneda, r.max % 1 !== 0)}`;
+}
+
+function Alternativas({ i, alts, onGuardar, onPrecioDe, onBorrarAlt }: {
+  i: Item; alts: Item[]; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>;
+}) {
+  const [nuevo, setNuevo] = useState(false);
+  const [texto, setTexto] = useState("");
+  const [env, setEnv] = useState(false);
+  const [borrando, setBorrando] = useState<string | null>(null);
+  const r = rangoDe(i, alts);
+  const anadir = async () => {
+    const t = texto.trim(); if (!t) return;
+    const u = urlValida(t);
+    setEnv(true);
+    try {
+      await onGuardar(u ? { padre: i.id, dueno: i.dueno, url: u } : { padre: i.id, dueno: i.dueno, titulo: t }, "Alternativa añadida");
+      setTexto(""); setNuevo(false);
+    } finally { setEnv(false); }
+  };
+  const fila = (x: Item, principal: boolean) => (
+    <div className="alt" key={x.id}>
+      <div className="alt-foto">{x.pendiente && !x.imagen ? <div className="foto-buscando"><div className="brillo" /></div> : <Foto src={x.imagen} alt={x.titulo} />}</div>
+      <div className="alt-txt">
+        <div className="alt-tienda">{x.tienda || dominio(x.url) || (principal ? "Principal" : "")}</div>
+        <div className="alt-titulo">{x.titulo || (x.pendiente ? "Buscando…" : "Sin nombre")}</div>
+      </div>
+      <div className="alt-der">
+        <button className="alt-precio" onClick={() => onPrecioDe(x.id)} title="Cambiar precio">{x.precio != null ? euros(x.precio, x.moneda) : x.pendiente ? "…" : "Poner precio"}</button>
+        <div className="alt-acciones">
+          {x.url && <a className="enlace" href={x.url} target="_blank" rel="noopener noreferrer">Ver</a>}
+          {!principal && (borrando === x.id
+            ? <button className="enlace peligro-txt" onClick={() => onBorrarAlt(x.id)}>Sí, borrar</button>
+            : <button className="enlace peligro-txt" onClick={() => setBorrando(x.id)}>Borrar</button>)}
+        </div>
+      </div>
+    </div>
+  );
+  return (
+    <div className="bloque">
+      <div className="bloque-cab">
+        <h3>Alternativas{alts.length ? ` · ${alts.length + 1}` : ""}</h3>
+        {r && alts.length > 0 && <span className="rango">{r.max - r.min < 0.01 ? euros(r.min, i.moneda) : `${euros(r.min, i.moneda)} – ${euros(r.max, i.moneda)}`}</span>}
+      </div>
+      {alts.length > 0 && <div className="alts">{fila(i, true)}{alts.map((x) => fila(x, false))}</div>}
+      {nuevo ? (
+        <div className="caja-enlace">
+          <input className="campo" autoFocus value={texto} placeholder="Enlace o nombre" onChange={(e) => setTexto(e.target.value)} onKeyDown={(e) => e.key === "Enter" && anadir()} />
+          <button className="btn" disabled={!texto.trim() || env} onClick={anadir}>Añadir</button>
+        </div>
+      ) : (
+        <button className="enlace" onClick={() => setNuevo(true)}>+ Añadir alternativa</button>
+      )}
+    </div>
+  );
+}
+
 function Corazones({ n, peque, onCambiar }: { n: number; peque?: boolean; onCambiar?: (n: number) => void }) {
   const [hover, setHover] = useState<number | null>(null);
   const v = hover ?? n;
@@ -538,8 +615,8 @@ function Hoja({ children, onCerrar, encima }: { children: React.ReactNode; onCer
 }
 
 /* ---------------- Ficha ---------------- */
-function Ficha({ i, aj, yo, codigo, onEditar, onPrecio, onGuardar, onBorrar, avisar, recargar }: {
-  i: Item; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void; onPrecio: () => void;
+function Ficha({ i, alts, aj, yo, codigo, onEditar, onPrecio, onPrecioDe, onBorrarAlt, onGuardar, onBorrar, avisar, recargar }: {
+  i: Item; alts: Item[]; onPrecioDe: (id: string) => void; onBorrarAlt: (id: string) => Promise<void>; aj: Ajustes; yo: Quien; codigo: string; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void; avisar: (t: string) => void; recargar: () => void;
 }) {
   const dueno = aj[i.dueno];
@@ -568,6 +645,8 @@ function Ficha({ i, aj, yo, codigo, onEditar, onPrecio, onGuardar, onBorrar, avi
           {s && <span className={"senal suelta " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "●" : "↓"} {s.txt}</span>}
           {i.url && <a className="btn" href={i.url} target="_blank" rel="noopener noreferrer">Ver en la tienda</a>}
         </div>
+
+        <Alternativas i={i} alts={alts} onGuardar={onGuardar} onPrecioDe={onPrecioDe} onBorrarAlt={onBorrarAlt} />
 
         {i.error && !i.pendiente && (
           <div className="aviso-suave">{i.error}{i.url && <button className="enlace" onClick={revisar} disabled={mirando}>Reintentar</button>}</div>

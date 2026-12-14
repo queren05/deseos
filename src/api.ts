@@ -25,6 +25,7 @@ export type Item = {
   opciones: string;
   precio_objetivo: number | null;
   precio_manual?: boolean;
+  padre?: string | null;
   estado: Estado;
   reservado_por: Quien | null;
   pendiente: boolean;

@@ -33,6 +33,9 @@ create table if not exists public.wl_items (
   actualizado timestamptz not null default now()
 );
 alter table public.wl_items add column if not exists precio_manual boolean not null default false;
+-- alternativas: otro modelo u otra tienda del mismo deseo
+alter table public.wl_items add column if not exists padre uuid references public.wl_items(id) on delete cascade;
+create index if not exists wl_items_padre on public.wl_items(padre);
 create index if not exists wl_items_espacio on public.wl_items(espacio);
 create table if not exists public.wl_precios (
   id bigserial primary key,
@@ -98,6 +101,10 @@ begin
     select url, precio into v_url_antes, v_precio_antes from wl_items where id = v_id and espacio = e;
     if not found then raise exception 'no existe'; end if;
   end if;
+  if nullif(p_item->>'padre','') is not null and not exists(
+       select 1 from wl_items where id = (p_item->>'padre')::uuid and espacio = e and padre is null and id is distinct from v_id) then
+    raise exception 'no existe';
+  end if;
   if v_id is null then
     insert into wl_items(espacio, dueno, titulo) values (e, coalesce(p_item->>'dueno','a'), '') returning id into v_id;
   end if;
@@ -122,6 +129,7 @@ begin
     estado = coalesce(nullif(p_item->>'estado',''), estado),
     reservado_por = case when p_item ? 'reservado_por' then nullif(p_item->>'reservado_por','') else reservado_por end,
     orden = case when p_item ? 'orden' then nullif(p_item->>'orden','')::float8 else orden end,
+    padre = case when p_item ? 'padre' then nullif(p_item->>'padre','')::uuid else padre end,
     actualizado = now()
   where id = v_id;
   -- enlace nuevo o cambiado: que el robot lo mire
@@ -171,6 +179,7 @@ begin
   if not wl__robot_ok(p_clave) then raise exception 'no'; end if;
   return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'url', url, 'pendiente', pendiente, 'tiene_imagen', imagen is not null, 'titulo', titulo) order by pendiente desc, revisado nulls first)
     from (select * from wl_items where url is not null and estado = 'quiero'
+          and (padre is null or exists(select 1 from wl_items p where p.id = wl_items.padre and p.estado = 'quiero'))
           and (pendiente or revisado is null or revisado < now() - make_interval(hours => p_horas))
           order by pendiente desc, revisado nulls first limit 40) t), '[]'::jsonb);
 end $$;

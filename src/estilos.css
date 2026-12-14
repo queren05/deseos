@@ -300,3 +300,20 @@ h1, h2, h3 { font-weight: 650; letter-spacing: -.018em; margin: 0; }
   .senal { font-size: 11px; padding: 3px 6px; }
 }
 .tarjeta:has(.menu-lista) { z-index: 10; }
+
+/* alternativas */
+.alts { display: flex; flex-direction: column; margin: 6px 0 8px; }
+.alt { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--borde); }
+.alt:last-child { border-bottom: 0; }
+.alt-foto { position: relative; width: 52px; height: 52px; flex: none; background: #fff; border: 1px solid var(--borde); border-radius: 8px; overflow: hidden; }
+.alt-foto > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 4px; }
+.alt-foto .foto-vacia svg { width: 20px; height: 20px; }
+.alt-txt { flex: 1; min-width: 0; }
+.alt-tienda { font-size: 11px; font-weight: 600; color: var(--tinta-3); text-transform: uppercase; letter-spacing: .06em; }
+.alt-titulo { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alt-der { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.alt-precio { font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums; }
+.alt-precio:hover { text-decoration: underline; }
+.alt-acciones { display: flex; gap: 10px; }
+.alt-acciones .enlace { font-size: 13px; padding: 0; }
+.rango { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--tinta-2); }
