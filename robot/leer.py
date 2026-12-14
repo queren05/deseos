@@ -128,6 +128,16 @@ def leer(url, timeout=25):
     except Exception as e:
         out = {"tienda": tienda_de(url), "error": "No se ha podido abrir la página"}
     if out.get("precio") is None or not out.get("imagen"):
+        try:  # algunas tiendas dejan pasar a Safari y no a Chrome
+            r = requests.get(url, impersonate="safari17_0", headers=CAB, timeout=timeout, allow_redirects=True)
+            out2 = analizar(r.status_code, str(r.url), r.content)
+            if out2.get("precio") is not None or (not out.get("titulo") and out2.get("titulo")):
+                out = {**out, **{k: v for k, v in out2.items() if v}}
+                if out2.get("precio") is not None:
+                    out.pop("error", None)
+        except Exception:
+            pass
+    if out.get("precio") is None or not out.get("imagen"):
         try:
             out2 = analizar(*_navegador(url))
             if out2.get("precio") is not None or (not out.get("titulo") and out2.get("titulo")):
