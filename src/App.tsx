@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { ACENTOS, cambiarPrefs, usePrefs, type Prefs } from "./prefs";
 import { api, type Ajustes, type Item, type Persona, type Quien, type Estado, type Sesion, type Usuarios } from "./api";
 import { CATEGORIAS, COLORES, CUANDO, GANAS, ORDEN_CUANDO, colorDe, cuandoDe, diasPara, faltan, dominio, euros, hace, inicial, resumen, senal, urlValida } from "./util";
 import { Grafica, Mini } from "./Grafica";
@@ -195,7 +196,8 @@ function Logo() {
 
 /* ---------------- Principal ---------------- */
 type Vista = Quien | "todo";
-type Orden = "ganas" | "reciente" | "barato" | "caro" | "cuando" | "bajadas";
+type Orden = "ganas" | "reciente" | "barato" | "caro" | "cuando" | "bajadas" | "az";
+type Toast = { txt: string; accion?: { txt: string; fn: () => void } };
 
 function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string; yo: Quien; aj: Ajustes; setAj: (a: Ajustes) => void; us: Usuarios; setUs: (u: Usuarios) => void; salir: () => void }) {
   const [items, setItems] = useState<Item[] | null>(null);
@@ -209,7 +211,10 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   const [editando, setEditando] = useState<Partial<Item> | null>(null);
   const [ajustesAb, setAjustesAb] = useState(false);
   const [precioDe, setPrecioDe] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const prefs = usePrefs();
+  const [ocultos, setOcultos] = useState<Set<string>>(new Set());
+  const buscador = useRef<HTMLInputElement>(null);
   const [visto] = useState(() => localStorage.getItem("deseos.visto." + yo) ?? new Date().toISOString());
   useEffect(() => {
     const t = setTimeout(() => localStorage.setItem("deseos.visto." + yo, new Date().toISOString()), 4000);
@@ -218,8 +223,8 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   const esNuevo = (i: Item) => i.dueno !== yo && !i.padre && i.creado > visto;
   const t0 = useRef<number>();
 
-  const avisar = useCallback((t: string) => {
-    setToast(t); clearTimeout(t0.current); t0.current = window.setTimeout(() => setToast(null), 2600);
+  const avisar = useCallback((txt: string, accion?: Toast["accion"]) => {
+    setToast({ txt, accion }); clearTimeout(t0.current); t0.current = window.setTimeout(() => setToast(null), accion ? 5500 : 2600);
   }, []);
 
   const cargar = useCallback(async () => {
@@ -257,6 +262,17 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     addEventListener("paste", pegar);
     return () => removeEventListener("paste", pegar);
   }, [algoAbierto, vista, yo]);
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (algoAbierto || e.metaKey || e.ctrlKey || e.altKey || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT"))) return;
+      if (e.key === "n" || e.key === "N") { e.preventDefault(); setEditando({ dueno: vista === "todo" ? yo : vista }); }
+      else if (e.key === "/") { e.preventDefault(); buscador.current?.focus(); }
+      else if (e.key === "1") setVista(yo); else if (e.key === "2") setVista(otro(yo)); else if (e.key === "3") setVista("todo");
+    };
+    addEventListener("keydown", tecla);
+    return () => removeEventListener("keydown", tecla);
+  }, [algoAbierto, vista, yo]);
 
   const limpio = (i: Item): Item => (i.dueno === yo ? { ...i, reservado_por: null } : i);
   const guardar = async (cambios: Partial<Item>, msg?: string) => {
@@ -280,11 +296,42 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     setItems((xs) => (xs ?? []).filter((x) => x.id !== id));
     avisar("Alternativa borrada");
   };
-  const borrar = async (id: string) => {
-    await api.borrar(codigo, id);
-    setItems((xs) => (xs ?? []).filter((x) => x.id !== id));
+  const borradoPendiente = useRef<Record<string, number>>({});
+  const borrar = (id: string) => {
     setAbierto(null);
-    avisar("Borrado");
+    setOcultos((o) => new Set(o).add(id));
+    borradoPendiente.current[id] = window.setTimeout(async () => {
+      delete borradoPendiente.current[id];
+      try { await api.borrar(codigo, id); setItems((xs) => (xs ?? []).filter((x) => x.id !== id && x.padre !== id)); }
+      catch { avisar("No se ha podido borrar"); }
+      setOcultos((o) => { const n = new Set(o); n.delete(id); return n; });
+    }, 5000);
+    avisar("Borrado", { txt: "Deshacer", fn: () => {
+      clearTimeout(borradoPendiente.current[id]); delete borradoPendiente.current[id];
+      setOcultos((o) => { const n = new Set(o); n.delete(id); return n; });
+      setToast(null);
+    } });
+  };
+  useEffect(() => () => { for (const [id, t] of Object.entries(borradoPendiente.current)) { clearTimeout(t); api.borrar(codigo, id).catch(() => {}); } }, [codigo]);
+  const mover = async (i: Item) => {
+    const a = otro(i.dueno);
+    await guardar({ id: i.id, dueno: a, reservado_por: null });
+    for (const x of alts[i.id] ?? []) await guardar({ id: x.id, dueno: a });
+    avisar(a === yo ? "Ahora está en tu lista" : `Ahora está en la lista de ${aj[a].nombre}`);
+  };
+  const duplicar = async (i: Item) => {
+    const { titulo, url, imagen, tienda, descripcion, porque, cuando, fecha, ganas, categoria, opciones, precio_objetivo, dueno, precio } = i;
+    const c: Partial<Item> = { titulo: titulo ? `${titulo} (copia)` : "", url, imagen, tienda, descripcion, porque, cuando, fecha, ganas, categoria, opciones, precio_objetivo, dueno };
+    if (precio != null && (!url || i.precio_manual)) c.precio = precio;
+    const n = await guardar(c, "Duplicado");
+    setAbierto(n.id);
+  };
+  const textoLista = (q: Quien) => {
+    const l = (items ?? []).filter((i) => !i.padre && i.dueno === q && i.estado === "quiero").sort((x, y) => y.ganas - x.ganas);
+    return `Lista de deseos de ${aj[q].nombre}\n\n` + l.map((i) => {
+      const p = textoPrecio(i, alts[i.id] ?? []);
+      return `• ${i.titulo || "Sin nombre"}${p ? ` — ${p}` : ""}${i.opciones ? ` (${i.opciones})` : ""}${i.url ? `\n  ${i.url}` : ""}`;
+    }).join("\n");
   };
 
   const alts = useMemo(() => {
@@ -294,7 +341,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
     return m;
   }, [items]);
   const rango = (i: Item) => rangoDe(i, alts[i.id]);
-  const deVista = (items ?? []).filter((i) => !i.padre && (vista === "todo" || i.dueno === vista));
+  const deVista = (items ?? []).filter((i) => !i.padre && !ocultos.has(i.id) && (vista === "todo" || i.dueno === vista));
   const cuenta = (e: Estado) => deVista.filter((i) => i.estado === e).length;
   const visibles = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -310,6 +357,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
       case "barato": s.sort((x, y) => p(x) - p(y)); break;
       case "caro": s.sort((x, y) => (rango(y)?.max ?? -1) - (rango(x)?.max ?? -1)); break;
       case "cuando": s.sort((x, y) => (ORDEN_CUANDO[x.cuando] ?? 8) - (ORDEN_CUANDO[y.cuando] ?? 8) || (x.fecha ?? "9").localeCompare(y.fecha ?? "9")); break;
+      case "az": s.sort((x, y) => (x.titulo || "").localeCompare(y.titulo || "", "es", { sensitivity: "base" })); break;
       case "bajadas": s.sort((x, y) => (senal(y)?.tipo === "baja" || senal(y)?.tipo === "minimo" || senal(y)?.tipo === "objetivo" ? 1 : 0) - (senal(x)?.tipo === "baja" || senal(x)?.tipo === "minimo" || senal(x)?.tipo === "objetivo" ? 1 : 0) || y.ganas - x.ganas); break;
     }
     return s;
@@ -322,7 +370,8 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
   const sel = items?.find((i) => i.id === abierto) ?? null;
 
   return (
-    <div className="app">
+    <MotionConfig reducedMotion={prefs.animaciones ? "user" : "always"}>
+    <div className={"app" + (prefs.ver.tienda ? "" : " sin-tienda") + (prefs.ver.ganas ? "" : " sin-ganas") + (prefs.ver.cuando ? "" : " sin-cuando") + (prefs.ver.grafica ? "" : " sin-grafica")}>
       <header className="cabecera">
         <div className="cabecera-fila">
           <Logo />
@@ -355,7 +404,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
         <section className="herramientas">
           <div className="buscador">
             <svg viewBox="0 0 24 24" aria-hidden><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-            <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar" />
+            <input ref={buscador} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar" onKeyDown={(e) => e.key === "Escape" && (setBusca(""), e.currentTarget.blur())} />
             {busca && <button className="x" onClick={() => setBusca("")} aria-label="Borrar búsqueda">×</button>}
           </div>
           <select className="orden" value={orden} onChange={(e) => setOrden(e.target.value as Orden)} aria-label="Ordenar">
@@ -365,6 +414,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
             <option value="barato">Más baratos</option>
             <option value="caro">Más caros</option>
             <option value="bajadas">Bajadas de precio</option>
+            <option value="az">De la A a la Z</option>
           </select>
           <div className="modo" role="group" aria-label="Vista">
             <button className={modo === "cuadricula" ? "activo" : ""} onClick={() => setModo("cuadricula")} aria-label="Cuadrícula" title="Cuadrícula">
@@ -402,11 +452,12 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
           <Vacio estado={estado} buscando={!!(busca || cat || cuando)} propia={vista === yo} nombre={vista !== "todo" ? aj[vista].nombre : ""} onAnadir={() => setEditando({ dueno: vista === "todo" ? yo : vista })}
             invitar={estado === "quiero" && !busca && !cat && !cuando && !us[otro(yo)] ? aj[otro(yo)].nombre : null} onInvitar={() => setAjustesAb(true)} />
         ) : (
-          <motion.div className={"rejilla " + modo} layout>
+          <motion.div key={`${vista}-${estado}`} className={"rejilla " + modo} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: "easeOut" }}>
             <AnimatePresence initial={false}>
-              {visibles.map((i) => (
-                <Tarjeta key={i.id} i={i} alts={alts[i.id] ?? []} nuevo={esNuevo(i)} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
-                  onEditar={() => setEditando(i)} onPrecio={() => setPrecioDe(i.id)} onGuardar={guardar} onBorrar={() => borrar(i.id)} />
+              {visibles.map((i, n) => (
+                <Tarjeta key={i.id} n={n} i={i} alts={alts[i.id] ?? []} nuevo={esNuevo(i)} aj={aj} yo={yo} mostrarDueno={vista === "todo"} onAbrir={() => setAbierto(i.id)}
+                  onEditar={() => setEditando(i)} onPrecio={() => setPrecioDe(i.id)} onGuardar={guardar} onBorrar={() => borrar(i.id)}
+                  onMover={() => mover(i)} onDuplicar={() => duplicar(i)} nombreOtro={aj[otro(i.dueno)].nombre} esMio={otro(i.dueno) !== yo} />
               ))}
             </AnimatePresence>
           </motion.div>
@@ -443,7 +494,7 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
       <AnimatePresence>
         {ajustesAb && (
           <Hoja key="ajustes" onCerrar={() => setAjustesAb(false)}>
-            <AjustesVista aj={aj} yo={yo} us={us} codigo={codigo} avisar={avisar}
+            <AjustesVista aj={aj} yo={yo} us={us} codigo={codigo} avisar={avisar} textoLista={textoLista}
               onGuardar={async (n) => { setAj(await api.ajustes(codigo, n)); avisar("Guardado"); }}
               recargarUs={async () => setUs(await api.usuarios(codigo))} salir={salir} />
           </Hoja>
@@ -458,9 +509,16 @@ function Principal({ codigo, yo, aj, setAj, us, setUs, salir }: { codigo: string
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {toast && <motion.div className="toast" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}>{toast}</motion.div>}
+        {toast && (
+          <motion.div key={toast.txt} className="toast" role="status" initial={{ opacity: 0, y: 24, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 16, scale: 0.98 }}
+            transition={{ type: "spring", stiffness: 520, damping: 34 }}>
+            <span>{toast.txt}</span>
+            {toast.accion && <button className="toast-accion" onClick={toast.accion.fn}>{toast.accion.txt}</button>}
+          </motion.div>
+        )}
       </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 }
 
@@ -491,8 +549,8 @@ function Foto({ src, alt, className }: { src: string | null; alt: string; classN
   return <img className={className} src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setMal(true)} />;
 }
 
-function Tarjeta({ i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar }: {
-  i: Item; alts: Item[]; nuevo: boolean; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
+function Tarjeta({ n, i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPrecio, onGuardar, onBorrar, onMover, onDuplicar, nombreOtro, esMio }: {
+  n: number; onMover: () => void; onDuplicar: () => void; nombreOtro: string; esMio: boolean; i: Item; alts: Item[]; nuevo: boolean; aj: Ajustes; yo: Quien; mostrarDueno: boolean; onAbrir: () => void; onEditar: () => void; onPrecio: () => void;
   onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void;
 }) {
   const s = senal(i);
@@ -500,7 +558,8 @@ function Tarjeta({ i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPr
   const dueno = aj[i.dueno];
   return (
     <motion.div layout="position" className="tarjeta" role="button" tabIndex={0} onClick={onAbrir} onKeyDown={(e) => e.key === "Enter" && onAbrir()}
-      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+      initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { duration: 0.28, ease: [0.2, 0.8, 0.2, 1], delay: Math.min(n, 12) * 0.025 } }}
+      exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.16 } }}>
       <div className="tarjeta-foto">
         {i.pendiente && !i.imagen ? <div className="foto-buscando"><div className="brillo" /><span>Buscando foto y precio…</span></div> : <Foto src={i.imagen ?? alts.find((x) => x.imagen)?.imagen ?? null} alt={i.titulo} />}
         {mostrarDueno && <Avatar p={dueno} tam="sm" className="en-foto" />}
@@ -508,7 +567,7 @@ function Tarjeta({ i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPr
         {i.reservado_por && i.reservado_por !== yo && i.dueno !== yo && <span className="cinta otra">Reservado</span>}
         {s && <span className={"senal " + s.tipo}>{s.tipo === "sube" ? "↑" : s.tipo === "objetivo" ? "●" : "↓"} {s.txt}</span>}
       </div>
-      <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} />
+      <Menu i={i} onEditar={onEditar} onPrecio={onPrecio} onGuardar={onGuardar} onBorrar={onBorrar} onMover={onMover} onDuplicar={onDuplicar} textoMover={esMio ? "Pasar a mi lista" : `Pasar a la lista de ${nombreOtro}`} />
       <div className="tarjeta-cuerpo">
         <div className="tarjeta-tienda">{nuevo && <span className="etiqueta-nuevo">Nuevo</span>}{alts.length ? `${alts.length + 1} opciones` : i.tienda || dominio(i.url) || i.categoria || ""}</div>
         <div className="tarjeta-titulo">{i.titulo || (i.pendiente ? "…" : "Sin nombre")}</div>
@@ -527,9 +586,10 @@ function Tarjeta({ i, alts, nuevo, aj, yo, mostrarDueno, onAbrir, onEditar, onPr
   );
 }
 
-function Menu({ i, onEditar, onPrecio, onGuardar, onBorrar }: { i: Item; onEditar: () => void; onPrecio: () => void; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void }) {
+function Menu({ i, onEditar, onPrecio, onGuardar, onBorrar, onMover, onDuplicar, textoMover }: { onMover: () => void; onDuplicar: () => void; textoMover: string; i: Item; onEditar: () => void; onPrecio: () => void; onGuardar: (c: Partial<Item>, msg?: string) => Promise<Item>; onBorrar: () => void }) {
   const [ab, setAb] = useState(false);
   const [conf, setConf] = useState(false);
+  const [izq, setIzq] = useState(false);
   const caja = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!ab) { setConf(false); return; }
@@ -540,14 +600,16 @@ function Menu({ i, onEditar, onPrecio, onGuardar, onBorrar }: { i: Item; onEdita
   const hacer = (f: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); setAb(false); f(); };
   return (
     <div className="menu" ref={caja} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-      <button className="menu-boton" aria-label="Opciones" aria-expanded={ab} onClick={() => setAb(!ab)}>
+      <button className="menu-boton" aria-label="Opciones" aria-expanded={ab} onClick={(e) => { setIzq(e.currentTarget.getBoundingClientRect().right < 230); setAb(!ab); }}>
         <svg viewBox="0 0 24 24" aria-hidden><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
       </button>
       <AnimatePresence>
         {ab && (
-          <motion.div className="menu-lista" role="menu" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.12 }}>
+          <motion.div className={"menu-lista" + (izq ? " izq" : "")} role="menu" initial={{ opacity: 0, y: -4, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -4, scale: 0.97 }} transition={{ duration: 0.13 }}>
             <button role="menuitem" onClick={hacer(onEditar)}>Editar</button>
             <button role="menuitem" onClick={hacer(onPrecio)}>Cambiar precio</button>
+            <button role="menuitem" onClick={hacer(onDuplicar)}>Duplicar</button>
+            <button role="menuitem" onClick={hacer(onMover)}>{textoMover}</button>
             {i.estado === "quiero" ? <>
               <button role="menuitem" onClick={hacer(() => onGuardar({ id: i.id, estado: "conseguido" }, "Marcado como conseguido"))}>Marcar como conseguido</button>
               <button role="menuitem" onClick={hacer(() => onGuardar({ id: i.id, estado: "descartado" }, "Descartado"))}>Descartar</button>
@@ -983,8 +1045,53 @@ function Avisos({ codigo, yo, avisar }: { codigo: string; yo: Quien; avisar: (t:
   );
 }
 
+/* ---------------- Apariencia ---------------- */
+function Opciones<T extends string>({ valor, ops, cambiar }: { valor: T; ops: [T, string][]; cambiar: (v: T) => void }) {
+  return (
+    <div className="segmentado" role="radiogroup">
+      {ops.map(([v, t]) => (
+        <button key={v} role="radio" aria-checked={valor === v} className={valor === v ? "activo" : ""} onClick={() => cambiar(v)}>
+          {valor === v && <motion.span layoutId={"seg-" + ops.map((o) => o[0]).join()} className="segmentado-fondo" transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
+          <span>{t}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+function Apariencia() {
+  const p = usePrefs();
+  const ver: [keyof Prefs["ver"], string][] = [["tienda", "Tienda"], ["ganas", "Ganas"], ["cuando", "Fecha"], ["grafica", "Gráfica"]];
+  return (
+    <>
+      <h3 className="seccion">Apariencia</h3>
+      <div className="detalles">
+        <div className="detalle"><span className="detalle-et">Tema</span>
+          <Opciones valor={p.tema} ops={[["auto", "Automático"], ["claro", "Claro"], ["oscuro", "Oscuro"]]} cambiar={(tema) => cambiarPrefs({ tema })} /></div>
+        <div className="detalle"><span className="detalle-et">Color</span>
+          <span className="fila-colores">
+            {ACENTOS.map((a) => (
+              <button key={a.id} className={"color-op acento" + (p.acento === a.id ? " sel" : "")} title={a.nombre} aria-label={a.nombre}
+                style={{ ["--c1" as string]: a.claro, ["--c2" as string]: a.oscuro }} onClick={() => cambiarPrefs({ acento: a.id })} />
+            ))}
+          </span></div>
+        <div className="detalle"><span className="detalle-et">Tarjetas</span>
+          <Opciones valor={p.tamano} ops={[["compacto", "Pequeñas"], ["normal", "Normales"], ["grande", "Grandes"]]} cambiar={(tamano) => cambiarPrefs({ tamano })} /></div>
+        <div className="detalle"><span className="detalle-et">En las tarjetas</span>
+          <span className="chips-wrap derecha">
+            {ver.map(([k, t]) => (
+              <button key={k} className={"chip" + (p.ver[k] ? " activo" : "")} aria-pressed={p.ver[k]} onClick={() => cambiarPrefs({ ver: { ...p.ver, [k]: !p.ver[k] } })}>{t}</button>
+            ))}
+          </span></div>
+        <div className="detalle"><span className="detalle-et">Animaciones</span>
+          <button className={"interruptor" + (p.animaciones ? " on" : "")} role="switch" aria-checked={p.animaciones} aria-label="Animaciones" onClick={() => cambiarPrefs({ animaciones: !p.animaciones })}><span /></button></div>
+      </div>
+    </>
+  );
+}
+
 /* ---------------- Ajustes ---------------- */
-function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar }: {
+function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar, textoLista }: {
+  textoLista: (q: Quien) => string;
   aj: Ajustes; yo: Quien; us: Usuarios; codigo: string; onGuardar: (a: Ajustes) => Promise<void>; recargarUs: () => Promise<void>; salir: () => void; avisar: (t: string) => void;
 }) {
   const [n, setN] = useState<Ajustes>(aj);
@@ -1027,6 +1134,19 @@ function AjustesVista({ aj, yo, us, codigo, onGuardar, recargarUs, salir, avisar
       {persona(el)}
       <label className="fecha-fila"><span>Aniversario</span><input type="date" className="campo" value={n.aniversario ?? ""} onChange={(e) => setN({ ...n, aniversario: e.target.value || undefined })} /></label>
       {cambiado && <button className="btn ancho" disabled={!n.a.nombre.trim() || !n.b.nombre.trim()} onClick={() => onGuardar(n)}>Guardar cambios</button>}
+
+      <Apariencia />
+
+      <h3 className="seccion">Compartir lista</h3>
+      <div className="acciones izq">
+        {([yo, el] as Quien[]).map((q) => (
+          <button key={q} className="btn suave" onClick={async () => {
+            const t = textoLista(q);
+            if (navigator.share) { try { await navigator.share({ title: `Deseos de ${aj[q].nombre}`, text: t }); return; } catch { /* cancelado */ } }
+            await navigator.clipboard.writeText(t); avisar("Lista copiada");
+          }}>{q === yo ? "Mi lista" : `Lista de ${aj[q].nombre}`}</button>
+        ))}
+      </div>
 
       <Avisos codigo={codigo} yo={yo} avisar={avisar} />
 
